@@ -1,7 +1,7 @@
 <div align="center">
   <h1>agent-finder</h1>
   <p><b>Timeline navigation &amp; full-text search for AI coding agents — starting with Antigravity Desktop.</b></p>
-  <p>Edge-reveal Dock fisheye timeline, pre-compact history recovery, cross-conversation project search, and 5 retro-futuristic &amp; liquid-glass themes.<br>Zero dependencies. Zero app patching. 100% local &amp; read-only.</p>
+  <p>Edge-reveal Dock fisheye timeline, pre-compact history recovery, cross-conversation project search — 3 retro-futuristic visual themes, default Retro Mix, and original Liquid Glass.<br>Zero dependencies. Zero app patching. 100% local &amp; read-only.</p>
   <p>
     <a href="./README.md"><b>English</b></a> ·
     <a href="./README_ZH.md">简体中文</a>
@@ -24,27 +24,34 @@
 
 ## UI &amp; Theme Showcase
 
-Switch between **5 built-in themes** right from the `Find` pill context menu or the search modal footer (**Retro Mix** combines the Apollo timeline rail with the Sky Rack search modal by default). All screenshots below use purely synthetic demo data with zero personal information.
+Right-click the `Find` pill or click the search modal footer to switch between **3 retro-futuristic visual themes** (**Apollo Console**, **Mint Editorial**, **Sky Rack**), the default **Retro Mix** (Apollo timeline rail + Sky Rack search modal), and the original **Liquid Glass** style (light/dark adaptive). All screenshots below use purely synthetic demo data with zero personal information.
 
-### 1. Apollo Console — Current Chat Search
+### 3 Retro-Futuristic Visual Themes
+
+#### 1. Apollo Console — Current Chat Search
 Warm silver-gray instrument styling with amber keyword highlights and compact bottom controls.
 
 ![agent-finder Apollo theme](./docs/screenshots/theme-apollo.png)
 
-### 2. Mint Editorial — Cross-Conversation Project History
+#### 2. Mint Editorial — Cross-Conversation Project History
 Cream paper palette with sage green accents, browsing aggregated history across conversations in the same workspace.
 
 ![agent-finder Mint Editorial theme](./docs/screenshots/theme-mint.png)
 
-### 3. Sky Rack — Edge Fisheye Timeline &amp; Settings Menu (English UI)
+#### 3. Sky Rack — Current Chat Search
+Ivory paper styling with cobalt blue and warm orange accents, matching the exact same search overlay layout for direct comparison.
+
+![agent-finder Sky Rack theme](./docs/screenshots/theme-sky.png)
+
+### Original Style: Liquid Glass (Light / Dark Adaptive)
+Not part of the 3 retro-futuristic themes above — preserves the original frosted liquid-glass aesthetic and automatically adapts to light or dark host themes (shown in default light mode below).
+
+![agent-finder Liquid Glass theme](./docs/screenshots/theme-glass.png)
+
+### Edge Fisheye Timeline &amp; Standalone Settings Menu (English UI)
 Hovering the right edge reveals the Dock-style fisheye timeline with preview bubble, alongside the standalone right-click settings menu.
 
-![agent-finder Sky Rack theme and English UI](./docs/screenshots/theme-sky.png)
-
-### 4. Liquid Glass — Dark Mode
-Translucent frosted glass styled automatically for dark host themes.
-
-![agent-finder Liquid Glass dark theme](./docs/screenshots/theme-glass.png)
+![agent-finder edge fisheye timeline and settings menu](./docs/screenshots/fisheye-timeline.png)
 
 ---
 
@@ -59,7 +66,7 @@ Long coding-agent threads get unwieldy fast. Important decisions, links, and scr
 | **Edge-Reveal Fisheye Timeline** | Losing track of earlier prompts in long sessions | Minimal ticks on the right edge with macOS Dock-style fisheye magnification, hover preview, right-click/long-press starring, and jump-to-bottom |
 | **Full-Text &amp; Pre-Compact Search** | `/compact` hides earlier turns from the DOM | Instant multi-word AND search across the current chat **including pre-compact messages** read locally from SQLite, with keyword highlight &amp; auto-scroll |
 | **Cross-Conversation Project Search** | Remembering which thread discussed a URL, file, or error | One tab searches past conversations belonging to the **same Git repo / workspace**; filter by `All`, `My Prompts`, `URLs`, `Media & Files`, or `Starred` |
-| **Standalone Settings &amp; 5 Themes** | Works completely on its own with no companion plugin required | Right-click the `Find` pill (or use the modal footer) to switch **Retro Mix / Apollo / Mint Editorial / Sky Rack / Liquid Glass**, language (`Auto / 中文 / EN`), side timeline toggle, and custom shortcut (default `⌘⇧K`) |
+| **Standalone Settings &amp; Themes** | Works completely on its own with no companion plugin required | Right-click the `Find` pill (or use the modal footer) to switch **3 retro-futuristic themes (Apollo / Mint Editorial / Sky Rack)**, default **Retro Mix**, or original **Liquid Glass**, plus language (`Auto / 中文 / EN`), side timeline toggle, and custom shortcut (default `⌘⇧K`) |
 | **Zero-Patch &amp; Coexistence** | Patching `app.asar` breaks macOS code signatures | Never modifies `/Applications/Antigravity.app`; coordinates cold-start relaunch via a shared lock file so it runs cleanly alongside **AGY Plus** |
 
 ---
