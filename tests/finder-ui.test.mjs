@@ -3930,3 +3930,103 @@ test('独立设置菜单：右键底栏按钮与页脚胶囊切换主题/语言/
     assert.equal(env.body.querySelector('[data-ag-nav-menu="1"]'), null, 'cleanup 应移除右键设置菜单');
   });
 });
+
+test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插件主题互不干扰', async () => {
+  const env = createNavigatorMiniDom({ convId: 'conv-swatch-1' });
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer.getBoundingClientRect = () => ({ left: 100, top: 700, right: 900, bottom: 740, width: 800, height: 40 });
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  env.body.appendChild(footer);
+
+  await withNavigatorGlobals(env, async () => {
+    let themeVal = 'mix';
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      getLangMode: () => 'auto',
+      setLangMode: () => {},
+      getUiTheme: () => themeVal,
+      setUiTheme: (t) => { themeVal = t; },
+      getRailVisible: () => true,
+      setRailVisible: () => {},
+      isEnabled: true,
+      canAnnotate: () => false,
+      getConversationId: () => 'conv-swatch-1',
+    });
+
+    try {
+      ctrl.start();
+      const trigger = env.body.querySelector('[data-ag-nav-trigger="1"]');
+      assert.ok(trigger);
+      trigger.dispatchEvent({ type: 'contextmenu' });
+      const menuHost = env.body.querySelector('[data-ag-nav-menu="1"]');
+      const swatches = menuHost.shadowRoot.querySelectorAll('[data-theme-swatch]');
+      assert.equal(swatches.length, 5, '右键菜单应展示 5 个直选主题色板按钮');
+
+      const skySwatch = swatches.find((s) => s.getAttribute('data-theme-swatch') === 'sky');
+      assert.ok(skySwatch);
+      skySwatch.click();
+      assert.equal(themeVal, 'sky');
+      assert.equal(skySwatch.classList.contains('is-active'), true);
+      assert.equal(skySwatch.getAttribute('aria-pressed'), 'true');
+      assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
+
+      const glassSwatch = swatches.find((s) => s.getAttribute('data-theme-swatch') === 'glass');
+      glassSwatch.click();
+      assert.equal(themeVal, 'glass');
+      assert.equal(glassSwatch.classList.contains('is-active'), true);
+      assert.equal(skySwatch.classList.contains('is-active'), false);
+    } finally {
+      ctrl.cleanup();
+    }
+  });
+
+  // 验证打包产物 overlay-entry 独立运行，切主题不向其他插件广播，也不被外部广播篡改
+  const { OVERLAY_SOURCE } = await import('../mac/bin/overlay.generated.mjs');
+  assert.equal(OVERLAY_SOURCE.includes('ag-plugin-theme-change'), false);
+
+  const env2 = createNavigatorMiniDom({ convId: 'conv-swatch-2' });
+  const winEvents = [];
+  const origDispatch = env2.win.dispatchEvent;
+  env2.win.dispatchEvent = (evt) => {
+    if (evt?.type === 'ag-plugin-theme-change') winEvents.push(evt.detail);
+    return origDispatch.call(env2.win, evt);
+  };
+  const sandbox = {
+    window: env2.win,
+    document: env2.doc,
+    location: env2.win.location,
+    navigator: { userAgent: 'Macintosh', clipboard: env2.win.navigator?.clipboard },
+    localStorage: env2.win.localStorage,
+    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+    NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
+    MutationObserver: class { observe() {} disconnect() {} },
+    getComputedStyle: () => ({ backgroundColor: 'rgba(255,255,255,1)', color: 'rgb(20,24,30)', colorScheme: 'light' }),
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval: () => {},
+    requestAnimationFrame: (cb) => setTimeout(cb, 0),
+    cancelAnimationFrame: clearTimeout,
+    console,
+  };
+  try {
+    vm.runInNewContext(OVERLAY_SOURCE, sandbox);
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'mix');
+    env2.win.__agentFinderSetUiTheme('mint');
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'mint');
+    assert.equal(winEvents.length, 0, '切换 agent-finder 主题不得广播干扰其他插件');
+
+    env2.win.dispatchEvent({
+      type: 'ag-plugin-theme-change',
+      detail: { theme: 'apollo', source: 'agy-plus' },
+    });
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'mint', 'agent-finder 主题应保持独立不被其他插件覆盖');
+  } finally {
+    env2.win.__agentFinderCleanup?.();
+  }
+});

@@ -3996,6 +3996,23 @@ export function createDesktopNavigatorController({
     mountFooterTrigger();
   }
 
+  function getThemeShortLabel(themeId, curLang) {
+    if (curLang === 'en') {
+      const enMap = { mix: 'Mix', apollo: 'Apollo', mint: 'Mint', sky: 'Sky', glass: 'Glass' };
+      return enMap[themeId] || enMap.mix;
+    }
+    const zhMap = { mix: '混搭', apollo: '阿波罗', mint: '薄荷', sky: '晴空', glass: '玻璃' };
+    return zhMap[themeId] || zhMap.mix;
+  }
+
+  function getThemeDotBg(themeId, dark) {
+    if (themeId === 'mix') return 'linear-gradient(135deg, #2D6E96 50%, #DD4F22 50%)';
+    if (themeId === 'apollo') return dark ? '#6CE8A4' : '#2D6E96';
+    if (themeId === 'mint') return dark ? '#7EC5A9' : '#4F8C7C';
+    if (themeId === 'sky') return dark ? '#F06449' : '#DD4F22';
+    return dark ? '#64D2FF' : '#0A7AFF';
+  }
+
   function updateSettingsControlsText() {
     const t = getTextLabels();
     const themeLabel = getThemeDisplayLabel(uiTheme, lang);
@@ -4023,6 +4040,19 @@ export function createDesktopNavigatorController({
       if (railLblEl) railLblEl.textContent = t.menuRail;
       if (scLblEl) scLblEl.textContent = t.menuShortcut;
       if (scValEl) scValEl.textContent = formatShortcutLabelSafe(currentShortcut);
+      const isDarkNow = triggerMenuRoot.classList?.contains?.('is-dark') === true;
+      const swatchBtns = triggerMenuRoot.querySelectorAll?.('[data-theme-swatch]') || [];
+      for (const sBtn of swatchBtns) {
+        const tid = sBtn.getAttribute?.('data-theme-swatch');
+        const active = tid === uiTheme;
+        sBtn.classList?.toggle?.('is-active', active);
+        sBtn.setAttribute?.('aria-pressed', active ? 'true' : 'false');
+        sBtn.setAttribute?.('title', getThemeDisplayLabel(tid, lang));
+        const dotEl = sBtn.querySelector?.('.af-theme-dot');
+        if (dotEl) dotEl.style.background = getThemeDotBg(tid, isDarkNow);
+        const lblEl = sBtn.querySelector?.('.af-theme-name');
+        if (lblEl) lblEl.textContent = getThemeShortLabel(tid, lang);
+      }
     }
     if (triggerMenuRailTrack && triggerMenuRailKnob) {
       triggerMenuRailTrack.classList?.toggle?.('is-on', railVisible);
@@ -4207,7 +4237,7 @@ export function createDesktopNavigatorController({
     return `
       .af-menu {
         position: fixed;
-        min-width: 210px;
+        min-width: 236px;
         padding: 6px;
         border-radius: 12px;
         border: 1px solid rgba(120, 128, 140, 0.28);
@@ -4258,6 +4288,56 @@ export function createDesktopNavigatorController({
         font-size: 11px;
         opacity: 0.78;
         font-weight: 600;
+      }
+      .af-theme-swatches {
+        display: grid;
+        grid-template-columns: repeat(5, 1fr);
+        gap: 4px;
+        padding: 2px 6px 6px;
+        box-sizing: border-box;
+      }
+      .af-theme-swatch {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        padding: 5px 2px;
+        border-radius: 8px;
+        border: 1px solid rgba(15, 23, 42, 0.14);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: 10px;
+        font-weight: 500;
+        line-height: 1.1;
+        cursor: pointer;
+        user-select: none;
+        transition: border-color 0.14s ease, background 0.14s ease;
+      }
+      .af-menu.is-dark .af-theme-swatch { border-color: rgba(255, 255, 255, 0.14); }
+      .af-theme-swatch:hover { background: rgba(15, 23, 42, 0.06); }
+      .af-menu.is-dark .af-theme-swatch:hover { background: rgba(255, 255, 255, 0.08); }
+      .af-theme-swatch.is-active {
+        border-color: #0A7AFF;
+        background: rgba(15, 23, 42, 0.08);
+      }
+      .af-menu.is-dark .af-theme-swatch.is-active {
+        border-color: #64D2FF;
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .af-menu[data-theme="apollo"] .af-theme-swatch.is-active { border-color: #2D6E96; }
+      .af-menu.is-dark[data-theme="apollo"] .af-theme-swatch.is-active { border-color: #6CE8A4; }
+      .af-menu[data-theme="mint"] .af-theme-swatch.is-active { border-color: #4F8C7C; }
+      .af-menu.is-dark[data-theme="mint"] .af-theme-swatch.is-active { border-color: #7EC5A9; }
+      .af-menu[data-theme="sky"] .af-theme-swatch.is-active { border-color: #DD4F22; }
+      .af-menu.is-dark[data-theme="sky"] .af-theme-swatch.is-active { border-color: #F06449; }
+      .af-theme-dot {
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.14);
+        flex-shrink: 0;
       }
       .af-menu-switch {
         width: 28px;
@@ -4346,7 +4426,33 @@ export function createDesktopNavigatorController({
     scVal.className = 'af-menu-val';
     scVal.setAttribute('data-menu-val', 'shortcut');
 
+    const swatchesWrap = document.createElement('div');
+    swatchesWrap.className = 'af-theme-swatches';
+    swatchesWrap.setAttribute('data-menu-swatches', 'theme');
+    for (const themeId of UI_THEME_ORDER) {
+      const sBtn = document.createElement('button');
+      sBtn.type = 'button';
+      sBtn.className = 'af-theme-swatch';
+      sBtn.setAttribute('data-theme-swatch', themeId);
+      sBtn.setAttribute('title', getThemeDisplayLabel(themeId, lang));
+      sBtn.setAttribute('aria-pressed', themeId === uiTheme ? 'true' : 'false');
+      const dot = document.createElement('span');
+      dot.className = 'af-theme-dot';
+      dot.style.background = getThemeDotBg(themeId, false);
+      const nameEl = document.createElement('span');
+      nameEl.className = 'af-theme-name';
+      nameEl.textContent = getThemeShortLabel(themeId, lang);
+      sBtn.appendChild(dot);
+      sBtn.appendChild(nameEl);
+      sBtn.addEventListener('click', (e) => {
+        e.stopPropagation?.();
+        setUiTheme(themeId, true);
+      });
+      swatchesWrap.appendChild(sBtn);
+    }
+
     triggerMenuRoot.appendChild(makeRow('theme', () => cycleUiTheme(), triggerMenuThemeVal));
+    triggerMenuRoot.appendChild(swatchesWrap);
     triggerMenuRoot.appendChild(makeRow('lang', () => cycleLangMode(), triggerMenuLangVal));
     triggerMenuRoot.appendChild(makeRow('rail', () => setRailVisible(!railVisible, true), triggerMenuRailTrack));
     triggerMenuRoot.appendChild(
@@ -4377,7 +4483,7 @@ export function createDesktopNavigatorController({
       const vw = Number(window.innerWidth) || 1280;
       const vh = Number(window.innerHeight) || 800;
       if (rect && rect.width > 0) {
-        left = Math.max(12, Math.min(vw - 228, rect.left));
+        left = Math.max(12, Math.min(vw - 252, rect.left));
         bottom = Math.max(12, vh - rect.top + 8);
       }
     } catch {}

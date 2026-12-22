@@ -78,8 +78,20 @@ launchctl bootout "gui/$(id -u)" "$DEST_PLIST" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$DEST_PLIST"
 launchctl kickstart -k "gui/$(id -u)/$LABEL"
 
-sleep 2
-if launchctl list 2>/dev/null | grep -q "$LABEL"; then
+STARTED=0
+for _i in {1..12}; do
+  if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+    JOBS_SNAPSHOT="$(launchctl list 2>/dev/null || true)"
+    if printf '%s\n' "$JOBS_SNAPSHOT" | awk -v lbl="$LABEL" '$3 == lbl && $1 != "-" { found=1 } END { exit(found ? 0 : 1) }'; then
+      STARTED=1
+      break
+    fi
+  fi
+  if (( _i < 12 )); then
+    sleep 0.5
+  fi
+done
+if (( STARTED == 1 )); then
   say "✅ agent-finder daemon started (LaunchAgent · event-driven CDP)"
 else
   die "Daemon failed to start. Check logs: $LOG_DIR/agent-finder.err.log"
