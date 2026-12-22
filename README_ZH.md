@@ -1,0 +1,132 @@
+<div align="center">
+  <h1>agent-finder</h1>
+  <p><b>面向 AI 编程智能体的时间轴导航与全文检索插件 — 首发支持 Antigravity 桌面版。</b></p>
+  <p>右侧边缘悬停鱼眼时间轴、压缩前完整历史找回、同项目跨对话全文检索，内置 5 套复古未来主义与经典液态玻璃主题。<br>零外部依赖 · 零改包保签名 · 纯本机只读零上传。</p>
+  <p>
+    <a href="./README.md">English</a> ·
+    <a href="./README_ZH.md"><b>简体中文</b></a>
+  </p>
+  <p>
+    <a href="#安装方式">安装</a> ·
+    <a href="#架构与多端规划">架构与规划</a> ·
+    <a href="#隐私与安全">隐私与安全</a> ·
+    <a href="#与-agy-plus-无缝共存">AGY Plus 共存</a>
+  </p>
+</div>
+
+---
+
+## 核心功能
+
+长对话里聊过的关键结论、链接和截图，往往在上下文压缩后或切到同项目其他窗口时很难找回。**agent-finder** 借鉴 [voyager-crew/voyager](https://github.com/voyager-crew/voyager) 的「核心原语 / 通用界面 / 宿主适配器」分层架构，专为 AI 编程智能体提供秒级定位与检索体验：
+
+| 功能 | 解决什么问题 | 核心亮点 |
+| --- | --- | --- |
+| **右侧边缘鱼眼时间轴** | 长对话翻页找不到历史提问 | 平时隐形零打扰，鼠标靠右边缘显现；macOS Dock 鱼眼凸起波形动效、悬停预览、右键/长按标星、一键回到底部 |
+| **当前对话与压缩前检索** | `/compact` 压缩后页面只剩摘要 | 空格多词 AND 模糊匹配，直接只读读取本机 SQLite 中的**压缩前完整历史**，支持关键词高亮与自动翻页定位 |
+| **同项目跨对话检索** | 记不清某条链接、截图或报错在哪个窗口 | 一键切换「同项目历史」页签，聚合同一 Git 仓库/工作区的往期对话；支持 `全部 / 我的提问 / 链接 URL / 图片与文件 / 仅看标星` |
+| **独立设置与 5 套主题** | 不依赖任何其他插件即可完整使用 | 右键点击底栏「检索 / Find」按钮（或使用搜索浮层页脚胶囊）即可切换 **复古混搭 / 阿波罗 / 薄荷画报 / 晴空机柜 / 经典液态玻璃**、语言（`自动 / 中文 / EN`）、右侧时间轴显隐与自定义快捷键（默认 `⌘⇧K`） |
+| **零改包与无感共存** | 改包破坏签名导致「已损坏」 | 全程不修改 `/Applications/Antigravity.app`；通过共享冷启动锁与 **AGY Plus** 无缝共存 |
+
+---
+
+## 架构与多端规划
+
+参考 Voyager 的插件化分层思路，通用能力与客户端适配彻底解耦：
+
+```text
+agent-finder/
+├── src/
+│   ├── core/search-engine.js          # 跨客户端通用搜索、排序、高亮、URL 提取与本地存储
+│   ├── ui/finder-ui.js                # 通用 Shadow DOM 鱼眼时间轴、搜索浮层与独立设置菜单
+│   └── adapters/
+│       └── antigravity/               # Antigravity 桌面版适配器（CDP + 本机只读 SQLite）
+│           ├── overlay-entry.js       # 独立 window.__agentFinder* 运行入口
+│           ├── proto-reader.mjs       # 精简只读 Protobuf 解析器
+│           ├── history-collector.mjs  # 同项目与压缩前历史采集器
+│           ├── relaunch-lock.mjs      # 跨进程防双重启协调锁（与 AGY Plus 共享）
+│           ├── apps.mjs / targets.mjs # 进程树归属与回环白名单校验
+│           └── cdp-daemon.mjs / cli.mjs
+├── tools/build.mjs                    # 零依赖构建脚本（支持 --check）
+├── mac/                               # LaunchAgent 与安装 / 更新 / 卸载脚本
+└── tests/                             # Node.js 22 原生回归测试
+```
+
+| 适配客户端 | 当前状态 | 说明 |
+| --- | --- | --- |
+| **Antigravity 桌面版**（macOS） | ✅ 已可用 | 零改包事件驱动 CDP + 只读 SQLite 历史 |
+| **Claude Code** | 🔜 规划中 | 复用同一套 `core` 与 `ui` 原语 |
+| **Codex** | 🔜 规划中 | 复用同一套 `core` 与 `ui` 原语 |
+
+---
+
+## 隐私与安全
+
+- **纯本机只读**：仅以只读方式读取 Antigravity 本机对话 SQLite（无 WAL 时优先 `immutable=1`），不写数据库、不联网、无统计上报。
+- **回环 + 进程树双重校验**：CDP 调试端口仅绑定 `127.0.0.1`，推送历史前校验页面端口属于当前 Antigravity 主进程树、Origin 一致且随机文档令牌匹配。
+- **零外部依赖**：纯 Node.js 22+ 原生实现（建议 Node.js 22.13+ 以启用内置 `node:sqlite`）。
+
+---
+
+## 安装方式
+
+- **系统要求**：macOS 13+、Node.js 22+（推荐 22.13+）、已安装 `Antigravity.app`
+
+### 方式一：命令行安装
+
+```bash
+cd ~
+git clone https://github.com/sptang2027/agent-finder.git
+cd agent-finder
+chmod +x mac/install.sh Install-Agent-Finder.command Update-Agent-Finder.command Uninstall-Agent-Finder.command
+./mac/install.sh
+```
+
+> 请克隆到主目录下的固定位置（不要放 `/tmp`），开机自启服务会直接引用该目录。
+
+### 方式二：双击安装
+双击根目录 **`Install-Agent-Finder.command`**（如提示「来自身份不明的开发者」，右键 → 打开）。
+
+### 方式三：交给 AI Agent 安装
+把本仓库地址发给 Claude Code、Codex、Cursor 或 Antigravity：
+
+> 帮我安装 https://github.com/sptang2027/agent-finder ，按仓库里的 `AGENTS.md` 执行即可。
+
+### 冷启动自动重开一次属正常现象
+受 macOS「不可能三角」（零改包保签名、保留原图标、冷启动不重开最多满足两项）限制，本工具优先保住原厂签名与原图标；点原图标冷启动时，后台守护会在 3~10 秒内自动带 `--remote-debugging-port=0` 重开一次并注入检索插件。
+
+---
+
+## 与 AGY Plus 无缝共存
+
+如果你同时安装了 [AGY Plus](https://github.com/sptang2027/agy-plus)（中英文切换、额度与上下文双环、AI 长文零遮挡批注）：
+
+- **共享防双重启锁**：两边共同遵守 `antigravity-cdp-relaunch-desktop.lock`，冷启动绝不会把 App 重启两次。
+- **底栏三微件丝滑换位**：对话框右下角的 `检索 / Find` 按钮会自动接入 AGY Plus 的 `中 / EN` 拨片和 `额度双环`，支持三微件左右丝滑拖拽换位与磁吸停靠。
+- **全局命名空间完全隔离**：`agent-finder` 仅使用 `window.__agentFinder*`，界面根节点挂 `data-agent-finder-ui="1"` 与 `data-ag-zh-ui="1"`，不会被汉化引擎误改。
+- **自动联动长文批注**：检测到 AGY Plus 的 `window.__agAnnotatorBridge` 时，搜索结果卡自动显示「加批注 / 加入便签」；单独安装 `agent-finder` 时自动隐藏，界面保持干净。
+- **星标与快捷键无缝继承**：继续沿用 `agNavStarsV1` 与 `agNavShortcutV1` 本地存储键，从旧版 AGY Plus 迁移过来的收藏与快捷键直接生效。
+
+---
+
+## 常用命令与开发
+
+| 操作 | 命令 | 双击脚本 |
+| --- | --- | --- |
+| 只读查看状态 | `node mac/bin/agent-finder.js --status` | — |
+| 安装 | `./mac/install.sh` | `Install-Agent-Finder.command` |
+| 更新 | `./mac/update.sh` | `Update-Agent-Finder.command` |
+| 卸载 | `./mac/uninstall.sh` | `Uninstall-Agent-Finder.command` |
+| 检查服务 | `launchctl list \| grep agent-finder` | — |
+
+```bash
+node tools/build.mjs                               # 编译 mac/bin/overlay.generated.mjs
+node tools/build.mjs --check                       # 校验构建产物与源码同步
+node --test --test-timeout=30000 tests/*.test.mjs  # 运行全部测试
+```
+
+## 致谢与许可
+
+- 交互与多端分层架构灵感来自 [voyager-crew/voyager](https://github.com/voyager-crew/voyager)。
+- 配套增强套件：[sptang2027/agy-plus](https://github.com/sptang2027/agy-plus)。
+- 采用 [MIT 协议](./LICENSE) 开源；非官方社区项目，与 Google 无关。
