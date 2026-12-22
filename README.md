@@ -166,6 +166,17 @@ node tools/build.mjs --check                  # Verify build matches src/
 node --test --test-timeout=30000 tests/*.test.mjs  # Run regression tests
 ```
 
+## Companion Tools (Modular · Use Independently)
+
+Each tool works standalone — install only what you need, or combine them for a smoother workflow:
+
+| Tool | What it solves |
+| --- | --- |
+| [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | Fix Antigravity region errors (`403`/`400`) with No-TUN proxy routing |
+| [**agy-plus**](https://github.com/sptang2027/agy-plus) | Daily Antigravity UI & status hub: live EN/ZH switch, dual-ring quota monitor, inline & voice annotations |
+| **agent-finder** *(this repo)* | **For Humans** — timeline navigation & cross-conversation full-text search |
+| [**seen-it**](https://github.com/sptang2027/seen-it) | **For AI** — local memory for watched videos, docs & repos to skip re-fetching and save tokens |
+
 ## Credits &amp; License
 
 - Design &amp; modular architecture inspired by [voyager-crew/voyager](https://github.com/voyager-crew/voyager).

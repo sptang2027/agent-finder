@@ -384,7 +384,7 @@ function createNavigatorMiniDom({ convId = 'conv-nav-1', pathname = `/c/${convId
 
   const u1 = new FakeEl('div');
   u1.setAttribute('data-testid', 'user-message-content');
-  u1.textContent = '请帮我看看 https://github.com/sptang2026/agy-plus 这个仓库的架构';
+  u1.textContent = '请帮我看看 https://github.com/sptang2027/agy-plus 这个仓库的架构';
   const a1 = new FakeEl('div');
   a1.setAttribute('data-testid', 'planner-response-text');
   a1.textContent = '好的，我已经整理好了发布方案，附件截图如下';
@@ -594,19 +594,19 @@ function withNavigatorGlobals(env, fn) {
 
 test('extractUrlsFromText：去重并剥离中英文尾标点', () => {
   const text = [
-    '参考链接：https://github.com/sptang2026/agy-plus）。',
+    '参考链接：https://github.com/sptang2027/agy-plus）。',
     '文档见 (https://example.com/docs?a=1&b=2, https://example.com/docs?a=1&b=2!)；',
     '还有这个 http://127.0.0.1:8080/api」】！',
     '忽略空协议 https://。',
   ].join(' ');
   const urls = extractUrlsFromText(text);
   assert.deepEqual(urls, [
-    'https://github.com/sptang2026/agy-plus',
+    'https://github.com/sptang2027/agy-plus',
     'https://example.com/docs?a=1&b=2',
     'http://127.0.0.1:8080/api',
   ]);
   assert.deepEqual(extractUrlsFromText(text, 2), [
-    'https://github.com/sptang2026/agy-plus',
+    'https://github.com/sptang2027/agy-plus',
     'https://example.com/docs?a=1&b=2',
   ]);
   assert.deepEqual(extractUrlsFromText('no links here'), []);
