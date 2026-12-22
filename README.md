@@ -14,6 +14,38 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="./docs/screenshots/theme-apollo.png" alt="agent-finder — Apollo theme search overlay preview" width="100%" />
+  <br />
+  <sub><em>Apollo theme preview (synthetic demo data): instant full-text search with keyword highlights, starred filter, and inline theme/language/shortcut controls.</em></sub>
+</p>
+
+---
+
+## UI &amp; Theme Showcase
+
+Switch between **5 built-in themes** right from the `Find` pill context menu or the search modal footer (**Retro Mix** combines the Apollo timeline rail with the Sky Rack search modal by default). All screenshots below use purely synthetic demo data with zero personal information.
+
+### 1. Apollo Console — Current Chat Search
+Warm silver-gray instrument styling with amber keyword highlights and compact bottom controls.
+
+![agent-finder Apollo theme](./docs/screenshots/theme-apollo.png)
+
+### 2. Mint Editorial — Cross-Conversation Project History
+Cream paper palette with sage green accents, browsing aggregated history across conversations in the same workspace.
+
+![agent-finder Mint Editorial theme](./docs/screenshots/theme-mint.png)
+
+### 3. Sky Rack — Edge Fisheye Timeline &amp; Settings Menu (English UI)
+Hovering the right edge reveals the Dock-style fisheye timeline with preview bubble, alongside the standalone right-click settings menu.
+
+![agent-finder Sky Rack theme and English UI](./docs/screenshots/theme-sky.png)
+
+### 4. Liquid Glass — Dark Mode
+Translucent frosted glass styled automatically for dark host themes.
+
+![agent-finder Liquid Glass dark theme](./docs/screenshots/theme-glass.png)
+
 ---
 
 ## Why agent-finder?

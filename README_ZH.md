@@ -14,6 +14,38 @@
   </p>
 </div>
 
+<p align="center">
+  <img src="./docs/screenshots/theme-apollo.png" alt="agent-finder — 阿波罗控制台主题搜索浮层预览" width="100%" />
+  <br />
+  <sub><em>阿波罗控制台主题预览（纯虚构演示数据）：当前对话全文检索、关键词高亮、标星筛选与底部主题/语言/快捷键快捷设置。</em></sub>
+</p>
+
+---
+
+## 界面与多主题实景预览
+
+右键点击底栏「检索 / Find」按钮或直接点击搜索浮层底栏标签，即可在 **5 档外观主题**之间一键切换（默认「**复古混搭**」组合阿波罗时间轴与晴空机柜搜索浮层）。以下截图均使用纯虚构演示数据渲染，不含任何个人项目与隐私信息：
+
+### 1. 阿波罗控制台（Apollo）— 当前对话检索
+暖银灰控制台质感与高对比度琥珀关键词高亮，支持标星筛选与快捷键一键重录。
+
+![agent-finder 阿波罗控制台主题](./docs/screenshots/theme-apollo.png)
+
+### 2. 薄荷鼠尾草画报（Mint Editorial）— 同项目跨对话历史
+奶油纸底色 + 鼠尾草绿强调色，跨会话聚合同一项目里的提问、链接与媒体文件。
+
+![agent-finder 薄荷鼠尾草画报主题](./docs/screenshots/theme-mint.png)
+
+### 3. 加州晴空机柜（Sky Rack）— 鱼眼时间轴与独立设置菜单（英文界面）
+鼠标靠近右侧边缘唤出 Dock 式鱼眼放大时间轴与悬停预览气泡，右下角 `Find` 右键展开独立设置菜单。
+
+![agent-finder 加州晴空机柜主题与英文界面](./docs/screenshots/theme-sky.png)
+
+### 4. 经典液态玻璃（Liquid Glass · 深色模式）
+半透明磨砂玻璃质感，自动适配宿主深色模式。
+
+![agent-finder 经典液态玻璃深色主题](./docs/screenshots/theme-glass.png)
+
 ---
 
 ## 核心功能
