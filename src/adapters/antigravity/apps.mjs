@@ -46,7 +46,9 @@ export function parsePsOutput(psOutput) {
 
 export function readProcessTable() {
   try {
-    const out = execFileSync('/bin/ps', ['-eo', 'pid,ppid,command'], { encoding: 'utf8' });
+    const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+    const args = uid !== null ? ['-u', String(uid), '-o', 'pid,ppid,command'] : ['-eo', 'pid,ppid,command'];
+    const out = execFileSync('/bin/ps', args, { encoding: 'utf8' });
     return parsePsOutput(out);
   } catch {
     return [];

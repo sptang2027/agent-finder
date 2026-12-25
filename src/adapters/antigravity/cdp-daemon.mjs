@@ -1,10 +1,14 @@
 /**
- * Event-driven CDP daemon for Antigravity Desktop (Node.js 22+ native WebSocket / fetch).
+ * Event-driven multi-client CDP daemon for Antigravity Desktop, Codex Desktop,
+ * and DeepSeek Harness Desktop (Node.js 22+ native WebSocket / fetch).
  * Zero external dependencies, loopback-only, verifies process tree ownership before
- * pushing any local SQLite history snapshot, and coordinates cold-start relaunches
- * via the shared lock file so coexisting with AGY Plus never double-restarts.
+ * pushing any local history snapshot, and coordinates cold-start relaunches
+ * via per-client shared lock files so coexisting plugins never double-restart.
  */
 import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   APP_DESKTOP,
   findAppBundle,
@@ -22,6 +26,26 @@ import {
   IGNORED_TARGET_TYPES,
   validateCdpWsUrl,
 } from './targets.mjs';
+import {
+  APP_CODEX,
+  extractCodexAppBundlePath,
+  findCodexAppBundle,
+  findCodexMainProcess,
+  isVerifiedCodexProcess,
+  probeCodexCdpPort,
+} from '../codex/app.mjs';
+import { createCodexHistoryCollector } from '../codex/history-collector.mjs';
+import { CODEX_APP_ID, isCodexMainTargetUrl } from '../codex/targets.mjs';
+import {
+  APP_DSH,
+  extractDshAppBundlePath,
+  findDshAppBundle,
+  findDshMainProcess,
+  isVerifiedDshProcess,
+  probeDshCdpPort,
+} from '../dsh/app.mjs';
+import { createDshHistoryCollector } from '../dsh/history-collector.mjs';
+import { DSH_APP_ID, isDshMainTargetUrl } from '../dsh/targets.mjs';
 
 const HTTP_TIMEOUT_MS = 1500;
 const WS_CONNECT_TIMEOUT_MS = 2500;
@@ -38,6 +62,106 @@ async function fetchLoopbackJson(port, endpoint) {
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+export function extractAppBundlePath(command, appCfg = APP_DESKTOP) {
+  if (appCfg?.id === CODEX_APP_ID) return extractCodexAppBundlePath(command);
+  if (appCfg?.id === DSH_APP_ID) return extractDshAppBundlePath(command);
+  if (typeof command !== 'string' || !appCfg?.bundleName || !appCfg?.exeRelPath) return null;
+  const trimmed = command.trim();
+  const marker = `/${appCfg.bundleName}/${appCfg.exeRelPath}`;
+  const idx = trimmed.indexOf(marker);
+  if (idx < 0) return null;
+  const afterIdx = idx + marker.length;
+  if (afterIdx < trimmed.length && !/\s/.test(trimmed[afterIdx])) return null;
+  const prefix = trimmed.slice(0, idx);
+  if (prefix !== '' && !prefix.startsWith('/')) return null;
+  if (prefix !== '' && (/\s[/-]/.test(prefix) || /^\/(?:usr|bin|sbin|opt|System)\//.test(prefix))) {
+    return null;
+  }
+  return trimmed.slice(0, idx + 1 + appCfg.bundleName.length);
+}
+
+export function isAllowedAppInstallPath(appPath, appCfg = APP_DESKTOP, options = {}) {
+  if (typeof appPath !== 'string' || !appPath || !path.isAbsolute(appPath) || !appCfg?.bundleName) {
+    return false;
+  }
+  const home = options.homedir ?? os.homedir();
+  const allowedDirs = [path.resolve('/Applications'), path.resolve(home, 'Applications')];
+  const normalized = path.resolve(appPath);
+  if (path.basename(normalized) !== appCfg.bundleName) return false;
+  if (!allowedDirs.includes(path.dirname(normalized))) return false;
+
+  const allowedRealDirs = new Set(allowedDirs);
+  for (const dir of allowedDirs) {
+    try {
+      allowedRealDirs.add(fs.realpathSync(dir));
+    } catch {}
+  }
+
+  try {
+    const stat = fs.lstatSync(normalized);
+    if (stat.isSymbolicLink()) {
+      const real = fs.realpathSync(normalized);
+      if (!allowedRealDirs.has(path.dirname(real))) return false;
+    }
+  } catch {}
+
+  return true;
+}
+
+export function isVerifiedAppProcess(appCfg, proc, options = {}) {
+  if (!proc || typeof proc.command !== 'string') return false;
+  if (appCfg?.id === CODEX_APP_ID) {
+    return isVerifiedCodexProcess(proc, options);
+  }
+  if (appCfg?.id === DSH_APP_ID) {
+    return isVerifiedDshProcess(proc, options);
+  }
+  const procBundle = extractAppBundlePath(proc.command, appCfg);
+  if (!procBundle) return false;
+  if (!isAllowedAppInstallPath(procBundle, appCfg, options)) return false;
+  if (typeof options.verifyBundle === 'function') {
+    return Boolean(options.verifyBundle(procBundle, options));
+  }
+  if (typeof appCfg?.verifyBundle === 'function') {
+    return Boolean(appCfg.verifyBundle(procBundle, options));
+  }
+  try {
+    return fs.statSync(procBundle).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveClientAdapter(appCfg = APP_DESKTOP, overrides = null) {
+  let base;
+  if (appCfg?.id === CODEX_APP_ID) {
+    base = {
+      findBundle: (envOverride = null) => findCodexAppBundle(envOverride),
+      findMainProcess: (table = null) => findCodexMainProcess(table, { verify: true }),
+      verifyProcess: (proc, options = {}) => isVerifiedAppProcess(appCfg, proc, options),
+      probeCdpPort: (pid) => probeCodexCdpPort(pid),
+      createHistoryCollector: () => createCodexHistoryCollector(),
+    };
+  } else if (appCfg?.id === DSH_APP_ID) {
+    base = {
+      findBundle: (envOverride = null) => findDshAppBundle(envOverride),
+      findMainProcess: (table = null) => findDshMainProcess(table, { verify: true }),
+      verifyProcess: (proc, options = {}) => isVerifiedAppProcess(appCfg, proc, options),
+      probeCdpPort: (pid) => probeDshCdpPort(pid),
+      createHistoryCollector: () => createDshHistoryCollector(),
+    };
+  } else {
+    base = {
+      findBundle: (envOverride = null) => findAppBundle(appCfg, envOverride),
+      findMainProcess: (table = null) => findMainProcess(appCfg, table),
+      verifyProcess: (proc, options = {}) => isVerifiedAppProcess(appCfg, proc, options),
+      probeCdpPort: (pid) => probeAppCdpPort(pid),
+      createHistoryCollector: () => createProjectHistoryCollector(),
+    };
+  }
+  return overrides ? { ...base, ...overrides } : base;
 }
 
 export async function probeAppCdpPort(pid) {
@@ -183,7 +307,10 @@ export async function ensureTargetInjected(target, classification, bundle) {
     if (await isTargetInjectedOnSession(session, fingerprint)) {
       return { ok: true, alreadyInjected: true };
     }
-    const payload = buildInjectionPayload(classification, overlay, { fingerprint });
+    const payload = buildInjectionPayload(classification, overlay, {
+      fingerprint,
+      appId: classification?.appId,
+    });
     if (!payload) return { ok: false, skipped: true };
 
     await session.call('Page.enable').catch(() => {});
@@ -204,12 +331,16 @@ export async function ensureTargetInjected(target, classification, bundle) {
   }
 }
 
-async function waitForProcessExit(pid, timeoutMs) {
+export async function waitForProcessExit(pid, timeoutMs, killFn = process.kill) {
+  const numPid = Number(pid);
+  if (!Number.isInteger(numPid) || numPid <= 0) return true;
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {
-      execFileSync('/bin/kill', ['-0', String(pid)], { stdio: 'ignore' });
-    } catch {
+      killFn(numPid, 0);
+    } catch (err) {
+      if (err?.code === 'ESRCH') return true;
+      if (err?.code === 'EPERM') return false;
       return true;
     }
     await sleep(400);
@@ -217,60 +348,106 @@ async function waitForProcessExit(pid, timeoutMs) {
   return false;
 }
 
-async function relaunchAppWithDebugPort(appCfg, pid) {
-  const appPath = findAppBundle(appCfg);
-  if (!appPath) return false;
+export async function relaunchAppWithDebugPort(appCfg, pid, deps = {}) {
+  const adapter = resolveClientAdapter(appCfg);
+  const findBundleFn = deps.findAppBundleFn ?? adapter.findBundle;
+  const findMainFn = deps.findMainProcessFn ?? adapter.findMainProcess;
+  const execFileSyncFn = deps.execFileSyncFn ?? execFileSync;
+  const spawnFn = deps.spawnFn ?? spawn;
+  const waitExitFn = deps.waitForProcessExitFn ?? waitForProcessExit;
+  const acquireLockFn = deps.acquireRelaunchLockFn ?? acquireRelaunchLock;
+  const releaseLockFn = deps.releaseRelaunchLockFn ?? releaseRelaunchLock;
+  const logErr = deps.logErr ?? ((msg) => console.error(msg));
+  const lockPath = deps.lockPath ?? getRelaunchLockPath(appCfg.id);
 
-  const lock = acquireRelaunchLock(getRelaunchLockPath(appCfg.id));
+  const appPath = findBundleFn();
+  if (!appPath) return { relaunched: false, reason: 'not-installed' };
+
+  const lock = acquireLockFn(lockPath);
   if (!lock.acquired) {
     if (lock.error) {
-      console.error(`[agent-finder] Failed to create relaunch lock: ${lock.error.message || lock.error}`);
+      logErr(`[agent-finder] Failed to create relaunch lock: ${lock.error.message || lock.error}`);
     } else {
-      console.error(`[agent-finder] Another daemon is already relaunching ${appCfg.name}; waiting for debug port…`);
+      logErr(`[agent-finder] Another daemon is already relaunching ${appCfg.name}; waiting for debug port…`);
     }
-    return false;
+    return { relaunched: false, reason: 'locked' };
   }
 
   try {
     // Re-check process state after acquiring the lock so we never quit a newly relaunched debug-enabled app.
-    const currentProc = findMainProcess(appCfg);
+    const currentProc = findMainFn();
     if (!currentProc || hasDebugPortFlag(currentProc) || currentProc.pid !== pid) {
-      return false;
+      return { relaunched: false, reason: 'state-changed' };
+    }
+    const currentProcBundle = extractAppBundlePath(currentProc.command, appCfg);
+    if (!currentProcBundle || path.resolve(currentProcBundle) !== path.resolve(appPath)) {
+      return { relaunched: false, reason: 'unverified-process' };
+    }
+    const verifyProcessFn =
+      typeof deps.verifyProcessFn === 'function'
+        ? deps.verifyProcessFn
+        : deps.findAppBundleFn
+          ? null
+          : adapter.verifyProcess;
+    if (verifyProcessFn && !verifyProcessFn(currentProc)) {
+      return { relaunched: false, reason: 'unverified-process' };
     }
 
-    console.error(`[agent-finder] ${appCfg.name} launched without debug port; restarting with --remote-debugging-port=0…`);
+    logErr(`[agent-finder] ${appCfg.name} launched without debug port; restarting with --remote-debugging-port=0…`);
+    let gracefulQuitFailed = false;
     try {
-      execFileSync('/usr/bin/osascript', ['-e', `tell application id "${appCfg.bundleId}" to quit`], {
+      execFileSyncFn('/usr/bin/osascript', ['-e', `tell application id "${appCfg.bundleId}" to quit`], {
         timeout: 8000,
         stdio: 'ignore',
       });
-    } catch {}
+    } catch {
+      gracefulQuitFailed = true;
+    }
 
-    const exited = await waitForProcessExit(pid, 9000);
+    const allowForceKill =
+      appCfg.allowForceKill !== false && appCfg.id !== CODEX_APP_ID && appCfg.id !== DSH_APP_ID;
+    let exited = false;
+    if (!gracefulQuitFailed || allowForceKill) {
+      exited = await waitExitFn(pid, 9000);
+    }
+
     if (!exited) {
+      if (!allowForceKill) {
+        logErr(
+          `[agent-finder] ${appCfg.name} graceful quit failed or timed out; aborting relaunch without SIGTERM to protect unsaved work.`
+        );
+        return { relaunched: false, reason: 'quit-failed' };
+      }
       try {
-        execFileSync('/bin/kill', ['-TERM', String(pid)], { stdio: 'ignore' });
+        execFileSyncFn('/bin/kill', ['-TERM', String(pid)], { stdio: 'ignore' });
       } catch {}
-      await waitForProcessExit(pid, 4000);
+      await waitExitFn(pid, 4000);
     }
 
     const cleanEnv = { ...process.env };
     delete cleanEnv.ELECTRON_RUN_AS_NODE;
 
-    spawn('/usr/bin/open', ['-a', appPath, '--args', '--remote-debugging-port=0'], {
+    const child = spawnFn('/usr/bin/open', ['-a', appPath, '--args', '--remote-debugging-port=0'], {
       detached: true,
       stdio: 'ignore',
       env: cleanEnv,
-    }).unref();
+    });
+    child?.unref?.();
 
-    return true;
+    return { relaunched: true, reason: 'ok' };
   } finally {
-    releaseRelaunchLock(lock);
+    releaseLockFn(lock);
   }
 }
 
 export function isTrustedDesktopUiOrigin(rawUrl, desktopMainPid, options = {}) {
   if (!rawUrl || !desktopMainPid) return false;
+  if (options.appId === CODEX_APP_ID) {
+    return isCodexMainTargetUrl(rawUrl);
+  }
+  if (options.appId === DSH_APP_ID) {
+    return isDshMainTargetUrl(rawUrl);
+  }
   let u;
   try {
     u = new URL(rawUrl);
@@ -287,22 +464,41 @@ export function isTrustedDesktopUiOrigin(rawUrl, desktopMainPid, options = {}) {
   return pids.some((pid) => isPidDescendantOf(pid, desktopMainPid, options.processTable ?? null));
 }
 
-export async function pushProjectHistoryToTarget(wsUrl, collectHistory, { appMainPid = null, targetUrl = '' } = {}) {
-  if (!wsUrl || typeof collectHistory !== 'function') return false;
-  if (appMainPid && !isTrustedDesktopUiOrigin(targetUrl, appMainPid)) return false;
+function buildPageOriginCheckExpression(targetUrl, appId) {
+  if (appId === CODEX_APP_ID) {
+    if (!isCodexMainTargetUrl(targetUrl)) return null;
+    return '(location.protocol === "app:" && location.hostname === "-")';
+  }
+  if (appId === DSH_APP_ID) {
+    if (!isDshMainTargetUrl(targetUrl)) return null;
+    return '(location.protocol === "dsh-app:" && location.hostname === "app")';
+  }
   let expectedOrigin = '';
   try {
     expectedOrigin = new URL(targetUrl).origin;
   } catch {
-    return false;
+    return null;
   }
+  if (!expectedOrigin || expectedOrigin === 'null') return null;
+  return `(location.origin === ${JSON.stringify(expectedOrigin)})`;
+}
+
+export async function pushProjectHistoryToTarget(
+  wsUrl,
+  collectHistory,
+  { appMainPid = null, targetUrl = '', appId = APP_DESKTOP.id } = {}
+) {
+  if (!wsUrl || typeof collectHistory !== 'function') return false;
+  if (appMainPid && !isTrustedDesktopUiOrigin(targetUrl, appMainPid, { appId })) return false;
+  const originCheckExpr = buildPageOriginCheckExpression(targetUrl, appId);
+  if (!originCheckExpr) return false;
+
   const ws = await openWebSocket(wsUrl);
   const session = new CdpSession(ws);
   try {
-    const originLit = JSON.stringify(expectedOrigin);
     const ctxRes = await session.call('Runtime.evaluate', {
       expression:
-        `(location.origin === ${originLit} && typeof window.__agentFinderReadPageContext === "function") ` +
+        `(${originCheckExpr} && typeof window.__agentFinderReadPageContext === "function") ` +
         `? JSON.stringify(window.__agentFinderReadPageContext()) : ""`,
       returnByValue: true,
     });
@@ -337,7 +533,7 @@ export async function pushProjectHistoryToTarget(wsUrl, collectHistory, { appMai
     };
     await session.call('Runtime.evaluate', {
       expression:
-        `(location.origin === ${originLit} && typeof window.__agentFinderUpdate === "function") ` +
+        `(${originCheckExpr} && typeof window.__agentFinderUpdate === "function") ` +
         `&& window.__agentFinderUpdate(${JSON.stringify(snapshot)}, ${JSON.stringify(pageCtx.docToken)})`,
       awaitPromise: false,
     });
@@ -347,15 +543,18 @@ export async function pushProjectHistoryToTarget(wsUrl, collectHistory, { appMai
   }
 }
 
-export async function injectAppOnce(bundle, appCfg = APP_DESKTOP) {
-  const proc = findMainProcess(appCfg);
-  if (!proc) return { app: appCfg.name, running: false, port: null, injected: 0 };
+export async function injectAppOnce(bundle, appCfg = APP_DESKTOP, adapterOverrides = null) {
+  const adapter = resolveClientAdapter(appCfg, adapterOverrides);
+  const proc = adapter.findMainProcess();
+  if (!proc || !adapter.verifyProcess(proc)) {
+    return { app: appCfg.name, appId: appCfg.id, running: false, port: null, injected: 0 };
+  }
 
-  const cdpInfo = await probeAppCdpPort(proc.pid);
-  if (!cdpInfo) return { app: appCfg.name, running: true, port: null, injected: 0 };
+  const cdpInfo = await adapter.probeCdpPort(proc.pid);
+  if (!cdpInfo) return { app: appCfg.name, appId: appCfg.id, running: true, port: null, injected: 0 };
 
   const targets = await listCdpTargets(cdpInfo.port);
-  const collectHistory = createProjectHistoryCollector();
+  const collectHistory = adapter.createHistoryCollector();
   let count = 0;
 
   for (const target of targets) {
@@ -368,24 +567,30 @@ export async function injectAppOnce(bundle, appCfg = APP_DESKTOP) {
         await pushProjectHistoryToTarget(target.webSocketDebuggerUrl, collectHistory, {
           appMainPid: proc.pid,
           targetUrl: target.url || '',
+          appId: appCfg.id,
         }).catch(() => {});
       }
     } catch {}
   }
 
-  return { app: appCfg.name, running: true, port: cdpInfo.port, injected: count };
+  return { app: appCfg.name, appId: appCfg.id, running: true, port: cdpInfo.port, injected: count };
 }
 
 export class AgentFinderWatcher {
-  constructor(bundle, appCfg = APP_DESKTOP) {
+  constructor(bundle, appCfg = APP_DESKTOP, adapterOverrides = null) {
     this.appCfg = appCfg;
     this.bundle = bundle;
+    this.adapter = resolveClientAdapter(appCfg, adapterOverrides);
+    this.relaunchFn = adapterOverrides?.relaunchFn ?? relaunchAppWithDebugPort;
+    this.sleepFn = adapterOverrides?.sleepFn ?? sleep;
+    this.nowFn = adapterOverrides?.nowFn ?? (() => Date.now());
     this.stopped = false;
     this.lastRelaunch = 0;
+    this.quitFailedPid = null;
     this.inFlight = new Set();
     this.injectedFingerprints = new Map();
     this.mainTargets = new Map();
-    this.collectHistory = createProjectHistoryCollector();
+    this.collectHistory = this.adapter.createHistoryCollector();
     this.syncing = false;
     this.activePort = null;
     this.activePid = null;
@@ -419,6 +624,7 @@ export class AgentFinderWatcher {
           await pushProjectHistoryToTarget(entry.wsUrl, this.collectHistory, {
             appMainPid: this.activePid,
             targetUrl: entry.url,
+            appId: this.appCfg.id,
           });
         } catch {
           if (!this.injectedFingerprints.has(targetId)) {
@@ -441,13 +647,15 @@ export class AgentFinderWatcher {
     }
 
     const expectedFp = this.bundle.fingerprint;
+    const isTrusted = isTrustedDesktopUiOrigin(target.url || '', this.activePid, { appId: this.appCfg.id });
+
     if (this.injectedFingerprints.get(target.id) === expectedFp) {
       const wsUrl = validateCdpWsUrl(
         target.webSocketDebuggerUrl || `ws://127.0.0.1:${this.activePort}/devtools/page/${target.id}`,
         this.activePort,
         '/devtools/page/'
       );
-      if (wsUrl && isTrustedDesktopUiOrigin(target.url || '', this.activePid)) {
+      if (wsUrl && isTrusted) {
         this.mainTargets.set(target.id, { wsUrl, url: target.url || '' });
         this.syncHistory().catch(() => {});
       } else {
@@ -473,7 +681,7 @@ export class AgentFinderWatcher {
           const res = await ensureTargetInjected(normalizedTarget, cls, this.bundle);
           if (res.ok) {
             this.injectedFingerprints.set(target.id, expectedFp);
-            if (isTrustedDesktopUiOrigin(target.url || '', this.activePid)) {
+            if (isTrusted) {
               this.mainTargets.set(target.id, { wsUrl, url: target.url || '' });
               this.syncHistory().catch(() => {});
             } else {
@@ -570,39 +778,64 @@ export class AgentFinderWatcher {
   async runLoop() {
     while (!this.stopped) {
       try {
-        const proc = findMainProcess(this.appCfg);
-        if (!proc) {
-          await sleep(3000);
+        const proc = this.adapter.findMainProcess();
+        if (!proc || !this.adapter.verifyProcess(proc)) {
+          this.quitFailedPid = null;
+          await this.sleepFn(3000);
           continue;
         }
+        if (this.quitFailedPid !== null && this.quitFailedPid !== proc.pid) {
+          this.quitFailedPid = null;
+        }
 
-        if (!hasDebugPortFlag(proc)) {
-          if (Date.now() - this.lastRelaunch > RELAUNCH_COOLDOWN_MS) {
-            const relaunched = await relaunchAppWithDebugPort(this.appCfg, proc.pid);
-            if (relaunched) {
-              this.lastRelaunch = Date.now();
-              await sleep(7000);
+        // First check if a CDP port is already live (e.g. DevToolsActivePort or debug flag).
+        let cdpInfo = null;
+        if (hasDebugPortFlag(proc) || this.appCfg.id === CODEX_APP_ID || this.appCfg.id === DSH_APP_ID) {
+          cdpInfo = await this.adapter.probeCdpPort(proc.pid);
+        }
+
+        if (!cdpInfo && !hasDebugPortFlag(proc)) {
+          if (this.quitFailedPid === proc.pid) {
+            await this.sleepFn(3000);
+            continue;
+          }
+          if (this.nowFn() - this.lastRelaunch > RELAUNCH_COOLDOWN_MS) {
+            const res = await this.relaunchFn(this.appCfg, proc.pid, {
+              findAppBundleFn: this.adapter.findBundle,
+              findMainProcessFn: this.adapter.findMainProcess,
+              verifyProcessFn: this.adapter.verifyProcess,
+            });
+            if (res.relaunched) {
+              this.lastRelaunch = this.nowFn();
+              this.quitFailedPid = null;
+              await this.sleepFn(7000);
             } else {
-              await sleep(5000);
+              if (res.reason === 'quit-failed') {
+                this.lastRelaunch = this.nowFn();
+                this.quitFailedPid = proc.pid;
+              }
+              await this.sleepFn(5000);
             }
             continue;
           }
-          await sleep(3000);
+          await this.sleepFn(3000);
           continue;
         }
 
-        const cdpInfo = await probeAppCdpPort(proc.pid);
         if (!cdpInfo) {
-          await sleep(1500);
+          await this.sleepFn(1500);
           continue;
         }
 
+        this.quitFailedPid = null;
         await this.attachBrowser(proc.pid, cdpInfo);
       } catch (err) {
-        console.error(`[agent-finder] Watcher error: ${err?.message || err}`);
+        console.error(`[agent-finder] Watcher error (${this.appCfg.name}): ${err?.message || err}`);
         this.closeBrowserConnection();
       }
-      await sleep(2000);
+      await this.sleepFn(2000);
     }
   }
 }
+
+export { APP_CODEX, APP_DSH };

@@ -1409,7 +1409,7 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
         assert.equal(railRoot.classList.contains('needs-fallback-search'), true, '找不到底栏时应启用兜底搜索入口');
         assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-dark'), '1');
         assert.equal(railRoot.getAttribute('data-theme'), 'apollo');
-        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'apollo');
 
         ctrl.setUiTheme('mint');
         assert.equal(railRoot.getAttribute('data-theme'), 'mint');
@@ -1419,9 +1419,10 @@ test('navigator.js：浮岛样式、current 增量缓存与切会话清空、折
         assert.equal(railRoot.getAttribute('data-theme'), 'glass');
         assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'glass');
 
+        // 旧版 'mix' 平滑归一化至 'apollo'，时间轴与浮层同步为同一外观
         ctrl.setUiTheme('mix');
         assert.equal(railRoot.getAttribute('data-theme'), 'apollo');
-        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
+        assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'apollo');
 
         // 鼠标滑入右侧 26px 热区 → 浮现；移出 220ms 后淡出
         env.doc.dispatchEvent({ type: 'mousemove', clientX: 1260, clientY: 300 });
@@ -3850,7 +3851,7 @@ test('独立设置菜单：右键底栏按钮与页脚胶囊切换主题/语言/
   footer.appendChild(rightGroup);
   env.body.appendChild(footer);
 
-  let themeVal = 'mix';
+  let themeVal = 'apollo';
   let langModeVal = 'auto';
   let railVisibleVal = true;
   let annotateBridgeAvailable = false;
@@ -3887,25 +3888,39 @@ test('独立设置菜单：右键底栏按钮与页脚胶囊切换主题/语言/
       assert.ok(!firstBtns.some((txt) => txt.includes('批注') || txt.includes('Annotate')), '无批注桥接时不应显示加批注按钮');
       assert.ok(!modalHost.shadowRoot.querySelector('.nav-foot-hint').textContent.includes('⌘Enter'));
 
-      // 切换页脚主题与语言胶囊
+      // 切换页脚主题与语言胶囊（4 套循环：apollo -> mint -> sky -> glass）
       const themePill = modalHost.shadowRoot.querySelector('[data-nav-theme-btn="1"]');
       const langPill = modalHost.shadowRoot.querySelector('[data-nav-lang-btn="1"]');
       assert.ok(themePill && langPill);
+      assert.ok(themePill.textContent.includes('阿波罗'));
       themePill.click();
-      assert.equal(themeVal, 'apollo');
+      assert.equal(themeVal, 'mint');
+      assert.ok(themePill.textContent.includes('薄荷'));
+      themePill.click();
+      assert.equal(themeVal, 'sky');
+      assert.ok(themePill.textContent.includes('晴空'));
+      themePill.click();
+      assert.equal(themeVal, 'glass');
+      assert.ok(themePill.textContent.includes('系统'));
       langPill.click();
       assert.equal(langModeVal, 'zh');
       langPill.click();
       assert.equal(langModeVal, 'en');
       assert.equal(modalHost.shadowRoot.querySelectorAll('.nav-tab-btn')[0].textContent, 'Current Chat');
+      assert.ok(themePill.textContent.includes('System'));
 
-      // 右键触发按钮打开独立设置菜单
+      // 右键触发按钮打开独立设置菜单，同时自动关闭搜索弹窗
       trigger.dispatchEvent({ type: 'contextmenu' });
       const menuHost = env.body.querySelector('[data-ag-nav-menu="1"]');
       assert.ok(menuHost, '右键应挂载独立设置菜单');
       assert.equal(menuHost.getAttribute('data-agent-finder-ui'), '1');
       const menuRoot = menuHost.shadowRoot.querySelector('.af-menu');
       assert.equal(menuRoot.classList.contains('is-open'), true);
+      assert.equal(
+        modalHost.shadowRoot.querySelector('.nav-modal-wrap').classList.contains('is-open'),
+        false,
+        '右键打开外观菜单时应自动关闭搜索弹窗'
+      );
 
       // 点击菜单项关闭右侧时间轴
       menuHost.shadowRoot.querySelector('[data-menu-row="rail"]').click();
@@ -3931,7 +3946,7 @@ test('独立设置菜单：右键底栏按钮与页脚胶囊切换主题/语言/
   });
 });
 
-test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插件主题互不干扰', async () => {
+test('右键菜单直选 4 套统一外观（旧 mix 归一化至 apollo，glass 显示系统/System）与跨插件主题互不干扰', async () => {
   const env = createNavigatorMiniDom({ convId: 'conv-swatch-1' });
   const footer = env.doc.createElement('div');
   footer.className = 'agy-composer-footer';
@@ -3944,11 +3959,12 @@ test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插�
 
   await withNavigatorGlobals(env, async () => {
     let themeVal = 'mix';
+    let langVal = 'zh';
     const ctrl = createDesktopNavigatorController({
       detectDarkTheme: () => false,
-      getLang: () => 'zh',
-      getLangMode: () => 'auto',
-      setLangMode: () => {},
+      getLang: () => langVal,
+      getLangMode: () => langVal,
+      setLangMode: (m) => { langVal = m === 'en' ? 'en' : 'zh'; },
       getUiTheme: () => themeVal,
       setUiTheme: (t) => { themeVal = t; },
       getRailVisible: () => true,
@@ -3962,10 +3978,28 @@ test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插�
       ctrl.start();
       const trigger = env.body.querySelector('[data-ag-nav-trigger="1"]');
       assert.ok(trigger);
+      // 旧版 'mix' 初始化时平滑回退到 'apollo'，时间轴与浮层一致
+      const railRoot = env.body.querySelector('[data-ag-nav-rail="1"]').shadowRoot.querySelector('.nav-rail');
+      const modalRoot = env.body.querySelector('[data-ag-nav-modal="1"]').shadowRoot.querySelector('.nav-modal-wrap');
+      assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'apollo');
+      assert.equal(railRoot.getAttribute('data-theme'), 'apollo');
+      assert.equal(modalRoot.getAttribute('data-theme'), 'apollo');
+
       trigger.dispatchEvent({ type: 'contextmenu' });
       const menuHost = env.body.querySelector('[data-ag-nav-menu="1"]');
+      const menuCss = menuHost.shadowRoot.querySelector('style').textContent;
+      assert.ok(menuCss.includes('repeat(4, 1fr)'), '右键菜单色板应为整齐 4 列网格');
+
       const swatches = menuHost.shadowRoot.querySelectorAll('[data-theme-swatch]');
-      assert.equal(swatches.length, 5, '右键菜单应展示 5 个直选主题色板按钮');
+      assert.equal(swatches.length, 4, '右键菜单应展示 4 个直选外观色板按钮');
+      assert.deepEqual(
+        swatches.map((s) => s.getAttribute('data-theme-swatch')),
+        ['apollo', 'mint', 'sky', 'glass']
+      );
+      assert.deepEqual(
+        swatches.map((s) => s.querySelector('.af-theme-name').textContent),
+        ['阿波罗', '薄荷', '晴空', '系统']
+      );
 
       const skySwatch = swatches.find((s) => s.getAttribute('data-theme-swatch') === 'sky');
       assert.ok(skySwatch);
@@ -3974,22 +4008,34 @@ test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插�
       assert.equal(skySwatch.classList.contains('is-active'), true);
       assert.equal(skySwatch.getAttribute('aria-pressed'), 'true');
       assert.equal(env.doc.documentElement.getAttribute('data-ag-nav-theme'), 'sky');
+      assert.equal(railRoot.getAttribute('data-theme'), 'sky');
+      assert.equal(modalRoot.getAttribute('data-theme'), 'sky');
 
       const glassSwatch = swatches.find((s) => s.getAttribute('data-theme-swatch') === 'glass');
       glassSwatch.click();
       assert.equal(themeVal, 'glass');
       assert.equal(glassSwatch.classList.contains('is-active'), true);
       assert.equal(skySwatch.classList.contains('is-active'), false);
+      assert.equal(menuHost.shadowRoot.querySelector('[data-menu-val="theme"]').textContent, '系统');
+
+      // 切换英文校验 4 套英文名（Apollo / Mint / Sky / System），无 Glass / Mix 残留
+      ctrl.setLang('en');
+      assert.deepEqual(
+        swatches.map((s) => s.querySelector('.af-theme-name').textContent),
+        ['Apollo', 'Mint', 'Sky', 'System']
+      );
+      assert.equal(menuHost.shadowRoot.querySelector('[data-menu-val="theme"]').textContent, 'System');
     } finally {
       ctrl.cleanup();
     }
   });
 
-  // 验证打包产物 overlay-entry 独立运行，切主题不向其他插件广播，也不被外部广播篡改
+  // 验证打包产物 overlay-entry 独立运行：默认 apollo，老用户存储 'mix' 归一化回退 apollo，'glass' 保留兼容
   const { OVERLAY_SOURCE } = await import('../mac/bin/overlay.generated.mjs');
   assert.equal(OVERLAY_SOURCE.includes('ag-plugin-theme-change'), false);
 
   const env2 = createNavigatorMiniDom({ convId: 'conv-swatch-2' });
+  env2.win.localStorage.setItem('agentFinderUiTheme', 'mix');
   const winEvents = [];
   const origDispatch = env2.win.dispatchEvent;
   env2.win.dispatchEvent = (evt) => {
@@ -4016,7 +4062,11 @@ test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插�
   };
   try {
     vm.runInNewContext(OVERLAY_SOURCE, sandbox);
-    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'mix');
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'apollo', '旧版存储 mix 应平滑归一化至 apollo');
+    env2.win.__agentFinderSetUiTheme('glass');
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'glass', 'glass ID 应 100% 保留兼容');
+    env2.win.__agentFinderSetUiTheme('mix');
+    assert.equal(env2.win.__agentFinderGetState().uiTheme, 'apollo', '显式传入 mix 也应归一化至 apollo');
     env2.win.__agentFinderSetUiTheme('mint');
     assert.equal(env2.win.__agentFinderGetState().uiTheme, 'mint');
     assert.equal(winEvents.length, 0, '切换 agent-finder 主题不得广播干扰其他插件');
@@ -4090,11 +4140,11 @@ test('检索按钮零阻尼自由拖拽：死区防误触、底栏 1:1 换位、
     let navRect = { left: 694, top: 700, right: 754, bottom: 727, width: 60, height: 27 };
     trigger.getBoundingClientRect = () => navRect;
 
-    // 1) <= 4px 死区防误触：不启动拖拽，不抑制点击
+    // 1) <= 6px 死区防误触：不启动拖拽，不抑制点击
     trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 720, clientY: 713 });
-    env.win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 723, clientY: 715 });
-    assert.equal(trigger.style.transform || '', '', '<= 4px 位移不得触发拖拽位移');
-    env.win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 723, clientY: 715 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 724, clientY: 717 });
+    assert.equal(trigger.style.transform || '', '', '<= 6px 位移不得触发拖拽位移');
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 724, clientY: 717 });
     assert.equal(trigger.__agSuppressClickUntil, undefined, '死区内点击不应抑制 click');
 
     // 2) 停靠态水平拖拽：零阻尼 1:1 跟手、无缩放、邻居让位、松手写入 agentDockOrderV1 并广播 agent-dock:sync
@@ -4506,5 +4556,121 @@ test('单原生子容器底栏幂等稳定（0 次迁移）与边界行为：独
       ['nav', 'hud', 'toggle', 'send'],
       'agentDockOrderV1 已存在时，agZhDockOrder 不得覆盖主排序'
     );
+  });
+});
+
+test('检索按钮左右键彻底互斥、Ctrl+左键过滤与 🔍 | 检索 竖杠及饱满样式', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-mutex-visual-1' });
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer.getBoundingClientRect = () => ({ left: 100, top: 700, right: 900, bottom: 740, width: 800, height: 40 });
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  env.body.appendChild(footer);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-mutex-visual-1',
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+
+    const trigger = env.body.querySelector('[data-ag-nav-trigger="1"]');
+    assert.ok(trigger, '应挂载底栏检索按钮');
+
+    // 1) 🔍 | 检索 竖杠结构与饱满样式检查
+    assert.ok(trigger.innerHTML.includes('width="13.5"'), '放大镜图标应为 13.5px');
+    const sepEl = trigger.querySelector('.ag-nav-trigger-sep');
+    const labelEl = trigger.querySelector('.ag-nav-trigger-label');
+    assert.ok(sepEl, '放大镜与文字之间应存在 .ag-nav-trigger-sep 竖杠元素');
+    assert.equal(sepEl.getAttribute('aria-hidden'), 'true');
+    assert.ok(labelEl && labelEl.textContent === '检索');
+    assert.ok(
+      trigger.children.indexOf(sepEl) < trigger.children.indexOf(labelEl),
+      '竖杠元素应位于文字标签之前'
+    );
+
+    const globalStyle = env.head.querySelector('style[data-ag-nav-style="1"]').textContent;
+    assert.ok(globalStyle.includes('min-width: 74px;'), '停靠态应设置 min-width: 74px');
+    assert.ok(globalStyle.includes('padding: 0 10px;'), '停靠态应设置 padding: 0 10px');
+    assert.ok(globalStyle.includes('gap: 6px;'), '停靠态应设置 gap: 6px');
+    assert.ok(globalStyle.includes('font-size: 11.5px;'), '字体大小应为 11.5px');
+    assert.ok(globalStyle.includes('height: 30px;'), '悬浮态应设置 height: 30px');
+    assert.ok(globalStyle.includes('min-width: 76px;'), '悬浮态应设置 min-width: 76px');
+    assert.ok(globalStyle.includes('padding: 0 11px;'), '悬浮态应设置 padding: 0 11px');
+    assert.ok(globalStyle.includes('border-radius: 9px;'), '阿波罗应使用 9px 方圆角');
+    assert.ok(!globalStyle.includes('width: 26px;'), '系统(glass)主题不应再缩成 26x26 无字小圆点');
+    assert.ok(
+      !globalStyle.includes('html[data-ag-nav-theme="glass"] [data-ag-nav-trigger="1"] .ag-nav-trigger-label'),
+      '系统(glass)主题应保留完整「🔍 | 检索」文字显示'
+    );
+
+    const modalRoot = env.body.querySelector('[data-ag-nav-modal="1"]').shadowRoot.querySelector('.nav-modal-wrap');
+    const getMenuRoot = () => env.body.querySelector('[data-ag-nav-menu="1"]')?.shadowRoot?.querySelector('.af-menu');
+
+    // 2) 右键打开外观菜单 → 写入防误触时间戳；紧随其后的伪 click 不得误关菜单或弹搜索
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    const menuRoot = getMenuRoot();
+    assert.ok(menuRoot && menuRoot.classList.contains('is-open'), '右键应打开外观菜单');
+    assert.ok(trigger.__agSuppressClickUntil > Date.now(), 'contextmenu 应写入 __agSuppressClickUntil 抑制后续误触');
+    trigger.dispatchEvent({ type: 'click', ctrlKey: false });
+    assert.equal(menuRoot.classList.contains('is-open'), true, '抑制窗口内紧随的 click 不得干扰刚打开的菜单');
+    assert.equal(modalRoot.classList.contains('is-open'), false, '抑制窗口内不得弹出搜索浮层');
+
+    // 3) 过抑制窗口后：菜单开着时单指左键点检索按钮 → 只关菜单，绝不弹搜索
+    trigger.__agSuppressClickUntil = Date.now() - 10;
+    env.doc.dispatchEvent({ type: 'pointerdown', button: 0, target: trigger });
+    trigger.dispatchEvent({ type: 'click', ctrlKey: false });
+    assert.equal(menuRoot.classList.contains('is-open'), false, '菜单开着时左键点检索按钮应关闭菜单');
+    assert.equal(modalRoot.classList.contains('is-open'), false, '菜单开着时左键点检索按钮绝不得顺手弹搜索');
+
+    // 4) 再右键打开，然后再次右键点检索按钮 → 只关菜单不重开
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    assert.equal(menuRoot.classList.contains('is-open'), true);
+    env.doc.dispatchEvent({ type: 'pointerdown', button: 2, target: trigger });
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    assert.equal(menuRoot.classList.contains('is-open'), false, '再次右键点检索按钮应关闭菜单且不重开');
+    assert.equal(modalRoot.classList.contains('is-open'), false);
+
+    // 5) 菜单开着时通过快捷键 / 时间轴打开搜索 → 自动关闭外观菜单
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    assert.equal(menuRoot.classList.contains('is-open'), true);
+    env.doc.dispatchEvent({ type: 'keydown', metaKey: true, shiftKey: true, key: 'k' });
+    assert.equal(modalRoot.classList.contains('is-open'), true, '快捷键应打开搜索弹窗');
+    assert.equal(menuRoot.classList.contains('is-open'), false, '快捷键打开搜索应自动关闭外观菜单');
+
+    // 6) 搜索弹窗开着时右键点检索按钮 → 自动关闭搜索弹窗并打开外观菜单
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    assert.equal(modalRoot.classList.contains('is-open'), false, '右键开菜单应自动关闭已打开的搜索弹窗');
+    assert.equal(menuRoot.classList.contains('is-open'), true);
+
+    // 时间轴搜索按钮打开搜索也应自动关闭菜单
+    const railSearchBtn = env.body.querySelector('[data-ag-nav-rail="1"]').shadowRoot.querySelector('.nav-search-btn');
+    assert.ok(railSearchBtn);
+    railSearchBtn.click();
+    assert.equal(modalRoot.classList.contains('is-open'), true);
+    assert.equal(menuRoot.classList.contains('is-open'), false, '时间轴入口打开搜索应自动关闭外观菜单');
+    ctrl.closeSearch();
+
+    // 7) macOS Ctrl+左键：pointerdown 不触发拖拽，click 不弹出搜索
+    trigger.__agSuppressClickUntil = Date.now() - 10;
+    trigger.getBoundingClientRect = () => ({ left: 694, top: 700, right: 768, bottom: 727, width: 74, height: 27 });
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, ctrlKey: true, pointerId: 30, clientX: 720, clientY: 713 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 30, clientX: 820, clientY: 713 });
+    assert.equal(trigger.style.transform || '', '', 'Ctrl+左键 pointerdown 不得进入拖拽状态');
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 30, clientX: 820, clientY: 713 });
+    trigger.dispatchEvent({ type: 'click', ctrlKey: true });
+    assert.equal(modalRoot.classList.contains('is-open'), false, 'Ctrl+左键 click 不得弹出搜索弹窗');
+
+    // 8) 正常左键单击开关搜索弹窗
+    trigger.dispatchEvent({ type: 'click', ctrlKey: false });
+    assert.equal(modalRoot.classList.contains('is-open'), true, '单指左键单击应打开搜索弹窗');
+    trigger.dispatchEvent({ type: 'click', ctrlKey: false });
+    assert.equal(modalRoot.classList.contains('is-open'), false, '再次左键单击应关闭搜索弹窗');
   });
 });

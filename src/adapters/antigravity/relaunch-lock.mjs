@@ -16,6 +16,9 @@ export const DEFAULT_RELAUNCH_LOCK_TTL_MS = 45000;
 
 export function getRelaunchLockPath(appId = 'desktop') {
   const safeId = String(appId || 'desktop').replace(/[^a-z0-9_-]/gi, '').toLowerCase() || 'desktop';
+  if (safeId === 'codex' || safeId === 'dsh') {
+    return path.join(os.tmpdir(), `agent-cdp-relaunch-${safeId}.lock`);
+  }
   return path.join(os.tmpdir(), `antigravity-cdp-relaunch-${safeId}.lock`);
 }
 

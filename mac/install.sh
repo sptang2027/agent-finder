@@ -16,22 +16,51 @@ LOG_DIR="$ROOT/logs"
 say() { printf '%s\n' "$*"; }
 die() { printf '\n❌ Error: %s\n' "$*" >&2; exit 1; }
 
-say "== agent-finder Installer (macOS · Antigravity Desktop) =="
+say "== agent-finder Installer (macOS · Antigravity, Codex & DeepSeek Harness) =="
 
 # 1) Platform check
 if [[ "$(uname -s)" != "Darwin" ]]; then
   die "agent-finder currently supports macOS only (detected: $(uname -s))."
 fi
 
-# 2) Locate Antigravity.app
-APP_DIR=""
+# 2) Locate supported clients (Antigravity Desktop, Codex Desktop, and/or DeepSeek Harness Desktop)
+AGY_DIR=""
 for _d in "/Applications/Antigravity.app" "$HOME/Applications/Antigravity.app"; do
-  if [[ -d "$_d" ]]; then APP_DIR="$_d"; break; fi
+  if [[ -d "$_d" ]]; then AGY_DIR="$_d"; break; fi
 done
-if [[ -z "$APP_DIR" ]]; then
-  die "Could not find Antigravity.app in /Applications or ~/Applications."
+
+CODEX_DIR=""
+for _d in "/Applications/ChatGPT.app" "$HOME/Applications/ChatGPT.app"; do
+  if [[ -d "$_d" ]]; then
+    if [[ -d "$_d/Contents/Frameworks/Codex Framework.framework" ]]; then
+      CODEX_DIR="$_d"
+      break
+    fi
+    _bid="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$_d/Contents/Info.plist" 2>/dev/null || true)"
+    if [[ "$_bid" == "com.openai.codex" ]]; then
+      CODEX_DIR="$_d"
+      break
+    fi
+  fi
+done
+
+DSH_DIR=""
+for _d in "/Applications/DeepSeek Harness.app" "$HOME/Applications/DeepSeek Harness.app"; do
+  if [[ -d "$_d" ]]; then
+    _bid="$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$_d/Contents/Info.plist" 2>/dev/null || true)"
+    if [[ "$_bid" == "com.deepseek.dsh" ]]; then
+      DSH_DIR="$_d"
+      break
+    fi
+  fi
+done
+
+if [[ -z "$AGY_DIR" && -z "$CODEX_DIR" && -z "$DSH_DIR" ]]; then
+  die "Could not find Antigravity.app, Codex Desktop (ChatGPT.app, com.openai.codex), or DeepSeek Harness.app (com.deepseek.dsh) in /Applications or ~/Applications."
 fi
-say "✅ Found Antigravity Desktop: $APP_DIR"
+[[ -n "$AGY_DIR" ]] && say "✅ Found Antigravity Desktop: $AGY_DIR"
+[[ -n "$CODEX_DIR" ]] && say "✅ Found Codex Desktop: $CODEX_DIR"
+[[ -n "$DSH_DIR" ]] && say "✅ Found DeepSeek Harness Desktop: $DSH_DIR"
 
 # 3) Node.js 22+
 NODE_BIN="$(command -v node || true)"
@@ -51,27 +80,40 @@ if (( ${NODE_MAJOR:-0} < 22 )); then
 fi
 say "✅ Node.js $("$NODE_BIN" -v)"
 if ! "$NODE_BIN" -e 'require("node:sqlite")' >/dev/null 2>&1; then
-  say "⚠️  node:sqlite is unavailable (Node.js 22.13+ recommended). In-page timeline & DOM search will still work; pre-compact & cross-conversation project history will be skipped."
+  say "⚠️  node:sqlite is unavailable (Node.js 22.13+ recommended). In-page timeline & DOM search will still work; SQLite history will degrade gracefully."
 fi
 
-# 4) Build overlay bundle if missing
+# 4) Build overlay bundles if missing
 if [[ ! -f "$GENERATED_OVERLAY" && -f "$REPO_ROOT/tools/build.mjs" ]]; then
-  say "→ Building overlay bundle…"
+  say "→ Building overlay bundles…"
   "$NODE_BIN" "$REPO_ROOT/tools/build.mjs"
 fi
 [[ -f "$GENERATED_OVERLAY" ]] || die "Missing $GENERATED_OVERLAY. Run: node tools/build.mjs"
 
-# 5) Permissions & LaunchAgent registration
+# 5) Permissions & LaunchAgent registration (safe literal XML replacement via Node)
 mkdir -p "$HOME/Library/LaunchAgents" "$LOG_DIR"
 chmod +x "$BIN_SCRIPT" "$REPO_ROOT/tools/build.mjs" \
   "$REPO_ROOT/Install-Agent-Finder.command" \
   "$REPO_ROOT/Update-Agent-Finder.command" \
   "$REPO_ROOT/Uninstall-Agent-Finder.command" 2>/dev/null || true
 
-sed -e "s#__NODE_BIN__#$NODE_BIN#g" \
-    -e "s#__AGENT_FINDER_SCRIPT__#$BIN_SCRIPT#g" \
-    -e "s#__LOG_DIR__#$LOG_DIR#g" \
-    "$SRC_PLIST" > "$DEST_PLIST"
+"$NODE_BIN" -e '
+const fs = require("node:fs");
+const [src, dest, nodeBin, scriptPath, logDir] = process.argv.slice(1);
+const xmlEscape = (v) =>
+  String(v)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+const tpl = fs.readFileSync(src, "utf8");
+const rendered = tpl
+  .replaceAll("__NODE_BIN__", () => xmlEscape(nodeBin))
+  .replaceAll("__AGENT_FINDER_SCRIPT__", () => xmlEscape(scriptPath))
+  .replaceAll("__LOG_DIR__", () => xmlEscape(logDir));
+fs.writeFileSync(dest, rendered, "utf8");
+' "$SRC_PLIST" "$DEST_PLIST" "$NODE_BIN" "$BIN_SCRIPT" "$LOG_DIR"
+
 plutil -lint "$DEST_PLIST" >/dev/null || die "Generated LaunchAgent plist is invalid."
 
 launchctl bootout "gui/$(id -u)" "$DEST_PLIST" 2>/dev/null || true
@@ -92,7 +134,7 @@ for _i in {1..12}; do
   fi
 done
 if (( STARTED == 1 )); then
-  say "✅ agent-finder daemon started (LaunchAgent · event-driven CDP)"
+  say "✅ agent-finder daemon started (LaunchAgent · multi-client event-driven CDP)"
 else
   die "Daemon failed to start. Check logs: $LOG_DIR/agent-finder.err.log"
 fi
@@ -101,10 +143,11 @@ say ""
 say "🎉 Installation complete!"
 say ""
 say "Good to know:"
-say "  · Antigravity.app was NOT modified (original Google code signature intact)."
-say "  · On cold launch via the original icon, Antigravity automatically restarts once within 3–10 seconds so the daemon can attach over local loopback CDP."
-say "  · Coexists seamlessly with AGY Plus (shared relaunch lock + optional annotation bridge)."
-say "  · Right-click the Find button (or open search with Cmd+Shift+K) to switch Theme, Language (Auto/中文/EN), Side Timeline, and Shortcut."
+say "  · Antigravity.app, ChatGPT.app, and DeepSeek Harness.app were not modified (original code signatures intact)."
+say "  · One daemon automatically watches Antigravity Desktop, Codex Desktop, and DeepSeek Harness Desktop in parallel."
+say "  · On cold launch via the original icon, the app gracefully restarts once within 3–10 seconds with --remote-debugging-port=0."
+say "  · Coexists seamlessly with AGY Plus & agent-mark (shared relaunch locks + automatic annotation bridge)."
+say "  · Right-click the Find button (or open search with Cmd+Shift+K) to switch Theme (Apollo/Mint/Sky/System), Language (Auto/中文/EN), Side Timeline, and Shortcut."
 say ""
 say "Useful commands:"
 say "  Status:    node mac/bin/agent-finder.js --status"

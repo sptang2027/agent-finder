@@ -1,7 +1,7 @@
 /**
- * AntiGravity 2.0 桌面版「右侧极简时间轴 + 居中液态玻璃搜索浮层 + 批注便签一键联动」控制器
+ * AntiGravity 2.0 桌面版「右侧极简时间轴 + 居中搜索浮层 + 批注便签一键联动」控制器
  * 设计规范：
- *   - Apple Liquid Glass 视觉体系（高透玻璃、柔和银灰折射边、浅/深色自动适配）
+ *   - 内置 4 套统一外观（阿波罗 / 薄荷 / 晴空 / 系统，均支持浅/深色自动适配）
  *   - 全量 Shadow DOM 隔离，所有根元素强制携带 data-ag-zh-ui="1" 和 translate="no"
  *   - 零外部依赖，纯原生 JS/CSS，由 tools/build.mjs 剥离 export 后内联至主 Overlay
  */
@@ -21,6 +21,7 @@ export function createDesktopNavigatorController({
   addToAnnotator,
   getConversationId,
   onTriggerChange,
+  hostAdapter = null,
 } = {}) {
   const FINDER_UI_ATTR = 'data-agent-finder-ui';
   const RAIL_ATTR = 'data-ag-nav-rail';
@@ -41,7 +42,7 @@ export function createDesktopNavigatorController({
   const LEGACY_DOCK_ORDER_KEY = 'agZhDockOrder';
   const DOCK_SYNC_EVENT = 'agent-dock:sync';
   const DEFAULT_DOCK_ORDER = ['nav', 'toggle', 'hud'];
-  const DRAG_DEADZONE_PX = 4;
+  const DRAG_DEADZONE_PX = 6;
   const DETACH_VERT_THRESHOLD_PX = 26;
   const SNAP_VERT_THRESHOLD_PX = 34;
   const SNAP_HORIZ_MARGIN_PX = 48;
@@ -51,10 +52,27 @@ export function createDesktopNavigatorController({
   const THEME_ROOT_ATTR = 'data-ag-nav-theme';
   const KEYWORD_HL_NAME = 'ag-nav-keyword';
   const NON_MAIN_COMPOSER_SELECTOR =
+    hostAdapter?.nonMainComposerSelector ||
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
-  const USER_MSG_SELECTOR = '[data-testid="user-message-content"]';
+  const USER_MSG_SELECTOR = hostAdapter?.userMsgSelector || '[data-testid="user-message-content"]';
   const AI_MSG_SELECTOR =
+    hostAdapter?.aiMsgSelector ||
     '[data-testid="planner-response-text"], [data-testid="agent-response"] [data-markdown-root], [data-message-author-role="assistant"]';
+  const CONV_ROOT_SELECTOR = hostAdapter?.conversationRootSelector || '[data-testid="conversation-view"]';
+  const FALLBACK_FLOAT_WHEN_NO_FOOTER = Boolean(hostAdapter?.fallbackFloatWhenNoFooter);
+  const onOpenConversation = typeof hostAdapter?.openConversation === 'function' ? hostAdapter.openConversation : null;
+  const EXTRA_ROOT_ATTRS =
+    hostAdapter?.extraRootAttrs && typeof hostAdapter.extraRootAttrs === 'object'
+      ? Object.entries(hostAdapter.extraRootAttrs)
+      : [];
+  function applyExtraRootAttrs(el) {
+    if (!el || !EXTRA_ROOT_ATTRS.length) return;
+    for (const [k, v] of EXTRA_ROOT_ATTRS) {
+      try {
+        el.setAttribute?.(k, String(v));
+      } catch {}
+    }
+  }
   const LONG_PRESS_MS = 450;
   const FLASH_DURATION_MS = 1800;
   const KEYWORD_HL_DURATION_MS = 5500;
@@ -75,12 +93,12 @@ export function createDesktopNavigatorController({
   const normalizeLangMode = (raw) => (raw === 'zh' || raw === 'en' ? raw : 'auto');
   let langMode = normalizeLangMode(typeof getLangMode === 'function' ? getLangMode() : 'auto');
   let railVisible = typeof getRailVisible === 'function' ? getRailVisible() !== false : true;
-  const UI_THEME_ORDER = ['mix', 'apollo', 'mint', 'sky', 'glass'];
+  const UI_THEME_ORDER = ['apollo', 'mint', 'sky', 'glass'];
   const normalizeNavTheme = (raw) =>
-    raw === 'mix' || raw === 'apollo' || raw === 'mint' || raw === 'sky' || raw === 'glass' ? raw : 'mix';
-  let uiTheme = normalizeNavTheme(typeof getUiTheme === 'function' ? getUiTheme() : 'mix');
-  const getRailTheme = () => (uiTheme === 'mix' ? 'apollo' : uiTheme);
-  const getModalTheme = () => (uiTheme === 'mix' ? 'sky' : uiTheme);
+    raw === 'apollo' || raw === 'mint' || raw === 'sky' || raw === 'glass' ? raw : 'apollo';
+  let uiTheme = normalizeNavTheme(typeof getUiTheme === 'function' ? getUiTheme() : 'apollo');
+  const getRailTheme = () => uiTheme;
+  const getModalTheme = () => uiTheme;
   function canAnnotateSafe() {
     if (typeof canAnnotate === 'function') {
       try {
@@ -94,22 +112,20 @@ export function createDesktopNavigatorController({
   function getThemeDisplayLabel(themeId, curLang) {
     if (curLang === 'en') {
       const enMap = {
-        mix: 'Retro Mix',
         apollo: 'Apollo',
-        mint: 'Mint Editorial',
-        sky: 'Sky Rack',
-        glass: 'Liquid Glass',
+        mint: 'Mint',
+        sky: 'Sky',
+        glass: 'System',
       };
-      return enMap[themeId] || enMap.mix;
+      return enMap[themeId] || enMap.apollo;
     }
     const zhMap = {
-      mix: '复古混搭',
       apollo: '阿波罗',
-      mint: '薄荷画报',
-      sky: '晴空机柜',
-      glass: '经典玻璃',
+      mint: '薄荷',
+      sky: '晴空',
+      glass: '系统',
     };
-    return zhMap[themeId] || zhMap.mix;
+    return zhMap[themeId] || zhMap.apollo;
   }
   function getLangModeDisplayLabel(mode, curLang) {
     if (mode === 'zh') return '中文';
@@ -288,6 +304,9 @@ export function createDesktopNavigatorController({
     try {
       if (typeof window === 'undefined' || typeof location === 'undefined') return false;
       if (window.top !== window.self) return false;
+      if (typeof hostAdapter?.isAllowedWindow === 'function') {
+        return Boolean(hostAdapter.isAllowedWindow());
+      }
       const proto = String(location.protocol || '').toLowerCase();
       if (proto !== 'http:' && proto !== 'https:') return false;
       const host = String(location.hostname || '').toLowerCase();
@@ -345,6 +364,7 @@ export function createDesktopNavigatorController({
         roleAi: 'AI',
         actionLocate: 'Locate',
         actionLocating: 'Locating…',
+        actionOpen: 'Open',
         actionCopy: 'Copy',
         actionAnnotate: 'Annotate',
         actionStar: '☆ Star',
@@ -358,6 +378,8 @@ export function createDesktopNavigatorController({
         annotPlaceholder: 'Add a note, e.g. we covered this earlier, please check again…',
         defaultAnnotComment: '(Please revisit this)',
         toastAddedNote: 'Added to annotation notes',
+        toastOpenedConv: 'Switched to thread',
+        toastOpenFallbackCopied: 'Thread link not found; copied text to clipboard',
         toastCopiedQuote: 'Copied quote to clipboard',
         toastCopiedUrl: 'Copied link to clipboard',
         toastCopiedText: 'Copied to clipboard',
@@ -413,6 +435,7 @@ export function createDesktopNavigatorController({
       roleAi: 'AI',
       actionLocate: '定位',
       actionLocating: '定位中…',
+      actionOpen: '打开',
       actionCopy: '复制',
       actionAnnotate: '加批注',
       actionStar: '☆ 标星',
@@ -426,6 +449,8 @@ export function createDesktopNavigatorController({
       annotPlaceholder: '补充一句，例如：这个之前说过，你再看一眼…',
       defaultAnnotComment: '（请再看一眼这里）',
       toastAddedNote: '已加入本轮批注便签',
+      toastOpenedConv: '已切换到对应对话',
+      toastOpenFallbackCopied: '未找到侧边栏线程入口，已复制内容到剪贴板',
       toastCopiedQuote: '已复制引用到剪贴板',
       toastCopiedText: '已复制到剪贴板',
       toastCopiedUrl: '已复制链接到剪贴板',
@@ -546,7 +571,7 @@ export function createDesktopNavigatorController({
       parent !== document.body &&
       parent !== document.documentElement &&
       typeof parent.matches === 'function' &&
-      !parent.matches('[data-testid="conversation-view"]') &&
+      !parent.matches(CONV_ROOT_SELECTOR) &&
       !parent.closest?.('[data-ag-zh-ui="1"]');
     if (!isSafeTurnWrapper) return null;
     let userCount = 0;
@@ -665,34 +690,49 @@ export function createDesktopNavigatorController({
     const entries = [];
     const seenEls = new Set();
 
-    const addEls = (selector, role) => {
-      let els = [];
+    if (typeof hostAdapter?.collectMessageElements === 'function') {
+      let customEntries = [];
       try {
-        els = Array.from(document.querySelectorAll(selector));
+        customEntries = hostAdapter.collectMessageElements() || [];
       } catch {
-        els = [];
+        customEntries = [];
       }
-      for (const el of els) {
+      for (const item of customEntries) {
+        const el = item?.el;
+        const role = item?.role === 'user' ? 'user' : 'assistant';
         if (!el || seenEls.has(el)) continue;
-        if (el.closest?.('[data-ag-zh-ui="1"]')) continue;
-        // 避免同时收录父级与子级 AI 容器造成重复条目
-        let duplicateAncestor = false;
-        if (role === 'assistant') {
+        if (el.closest?.(UI_IGNORE_SELECTOR) || el.closest?.(RAW_HIDDEN_SELECTOR)) continue;
+        seenEls.add(el);
+        entries.push({ el, role });
+      }
+    } else {
+      const addEls = (selector, role) => {
+        let els = [];
+        try {
+          els = Array.from(document.querySelectorAll(selector));
+        } catch {
+          els = [];
+        }
+        for (const el of els) {
+          if (!el || seenEls.has(el)) continue;
+          if (el.closest?.(UI_IGNORE_SELECTOR) || el.closest?.(RAW_HIDDEN_SELECTOR)) continue;
+          // 避免同时收录父级与子级容器造成重复条目
+          let duplicateAncestor = false;
           for (const prev of seenEls) {
             if (prev.contains?.(el) || el.contains?.(prev)) {
               duplicateAncestor = true;
               break;
             }
           }
+          if (duplicateAncestor) continue;
+          seenEls.add(el);
+          entries.push({ el, role });
         }
-        if (duplicateAncestor) continue;
-        seenEls.add(el);
-        entries.push({ el, role });
-      }
-    };
+      };
 
-    addEls(USER_MSG_SELECTOR, 'user');
-    addEls(AI_MSG_SELECTOR, 'assistant');
+      addEls(USER_MSG_SELECTOR, 'user');
+      addEls(AI_MSG_SELECTOR, 'assistant');
+    }
 
     // 按 DOM 文档顺序排序
     if (entries.length > 1) {
@@ -773,6 +813,7 @@ export function createDesktopNavigatorController({
       ta = document.createElement('textarea');
       ta.value = val;
       ta.setAttribute('data-ag-zh-ui', '1');
+      applyExtraRootAttrs(ta);
       ta.style.position = 'fixed';
       ta.style.left = '-9999px';
       ta.style.opacity = '0';
@@ -867,6 +908,7 @@ export function createDesktopNavigatorController({
     layer.setAttribute(FINDER_UI_ATTR, '1');
     layer.setAttribute('data-ag-zh-ui', '1');
     layer.setAttribute('translate', 'no');
+    applyExtraRootAttrs(layer);
     layer.style.position = 'fixed';
     layer.style.inset = '0';
     layer.style.pointerEvents = 'none';
@@ -1431,7 +1473,7 @@ export function createDesktopNavigatorController({
 
     try {
       const candidates = [
-        document.querySelector?.('[data-testid="conversation-view"]'),
+        document.querySelector?.(CONV_ROOT_SELECTOR),
         ...currentMessages.filter((m) => m.el && m.el.isConnected).slice(0, 3).map((m) => m.el),
       ].filter(Boolean);
       for (const node of candidates) {
@@ -1485,7 +1527,7 @@ export function createDesktopNavigatorController({
         }
       }
     }
-    const anchor = lastDomEl || document.querySelector?.('[data-testid="conversation-view"]') || null;
+    const anchor = lastDomEl || document.querySelector?.(CONV_ROOT_SELECTOR) || null;
     const scroller = findChatScrollContainer(anchor);
     if (scroller) {
       const targetTop = Number(scroller.scrollHeight) || 0;
@@ -3453,16 +3495,19 @@ export function createDesktopNavigatorController({
       }
       [${TRIGGER_ATTR}="1"] {
         height: 27px;
+        min-width: 74px;
         width: auto;
-        padding: 0 8px;
-        gap: 4px;
+        padding: 0 10px;
+        gap: 6px;
+        box-sizing: border-box;
         border-radius: 9999px;
         border: 1.5px solid #B8733B;
-        background: #FAF5E8;
+        background: linear-gradient(160deg, #FBF7EC 0%, #FAF5E8 100%);
         color: #1C3A4E;
-        box-shadow: 0 2px 0 rgba(184, 115, 59, 0.34);
-        font-size: 11px;
+        box-shadow: 0 2px 0 rgba(184, 115, 59, 0.34), 0 4px 12px -4px rgba(28, 58, 78, 0.14);
+        font-size: 11.5px;
         font-weight: 700;
+        line-height: 1;
         display: inline-flex;
         align-items: center;
         justify-content: center;
@@ -3474,25 +3519,29 @@ export function createDesktopNavigatorController({
         touch-action: none;
         transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
       }
+      [${TRIGGER_ATTR}="1"] svg {
+        width: 13.5px;
+        height: 13.5px;
+        flex-shrink: 0;
+      }
+      [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        width: 1px;
+        height: 12px;
+        flex-shrink: 0;
+        border-radius: 1px;
+        background: rgba(184, 115, 59, 0.34);
+      }
+      [${TRIGGER_ATTR}="1"] .ag-nav-trigger-label {
+        line-height: 1;
+      }
       [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
         position: fixed;
+        height: 30px;
+        min-width: 76px;
+        padding: 0 11px;
         margin: 0;
         z-index: 2147483640;
         box-shadow: 0 8px 22px -4px rgba(15, 23, 42, 0.22), 0 2px 0 rgba(184, 115, 59, 0.34);
-      }
-      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
-        width: 30px;
-        height: 30px;
-        border: 1px solid rgba(148, 163, 184, 0.38);
-        background: rgba(255, 255, 255, 0.86);
-        backdrop-filter: blur(14px) saturate(160%);
-        -webkit-backdrop-filter: blur(14px) saturate(160%);
-        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
-      }
-      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
-        border: 1px solid rgba(203, 213, 225, 0.28);
-        background: rgba(24, 30, 38, 0.84);
-        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.44);
       }
       [${TRIGGER_ATTR}="1"]:hover {
         border-color: #DD4F22;
@@ -3500,45 +3549,69 @@ export function createDesktopNavigatorController({
         background: #FBF7EC;
       }
       html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"] {
-        background: #13242E;
+        background: linear-gradient(160deg, #18303D 0%, #13242E 100%);
         border-color: #C98449;
         color: #FAF5E8;
-        box-shadow: 0 2px 0 rgba(10, 22, 30, 0.56);
+        box-shadow: 0 2px 0 rgba(10, 22, 30, 0.58), 0 6px 16px -6px rgba(0, 0, 0, 0.44);
+      }
+      html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(201, 132, 73, 0.38);
       }
       html[${DARK_ROOT_ATTR}="1"] [${TRIGGER_ATTR}="1"]:hover {
         border-color: #F06449;
         color: #F06449;
-        background: #18303D;
+        background: #1D3A49;
       }
       /* apollo */
       html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] {
-        background: #EBE6D8;
+        border-radius: 9px;
         border-color: #3C3A34;
+        background: linear-gradient(180deg, #F4E9CF 0%, #E8D9B5 100%);
         color: #232D30;
-        box-shadow: 0 2px 0 #3C3A34;
+        box-shadow: 0 2px 0 #3C3A34, 0 4px 12px -4px rgba(35, 45, 48, 0.22);
+      }
+      html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(60, 58, 52, 0.34);
+      }
+      html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 2px 0 #3C3A34, 0 8px 22px -4px rgba(35, 45, 48, 0.26);
       }
       html[${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"]:hover {
         border-color: #D46B43;
-        color: #D46B43;
-        background: #F6F2E4;
+        color: #C2582F;
+        background: linear-gradient(180deg, #F9F1DC 0%, #EFE2C1 100%);
+        box-shadow: 0 2px 0 #C2582F, 0 6px 14px -4px rgba(35, 45, 48, 0.24);
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] {
-        background: #232D30;
-        border-color: rgba(108, 232, 164, 0.44);
+        border-radius: 9px;
+        background: linear-gradient(160deg, #232D30 0%, #192124 100%);
+        border-color: rgba(108, 232, 164, 0.48);
         color: #F6F2E4;
-        box-shadow: 0 2px 0 rgba(12, 18, 20, 0.68);
+        box-shadow: 0 2px 0 rgba(12, 18, 20, 0.68), 0 6px 16px -6px rgba(0, 0, 0, 0.46);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(108, 232, 164, 0.36);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 2px 0 rgba(12, 18, 20, 0.72), 0 10px 24px -6px rgba(0, 0, 0, 0.56);
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="apollo"] [${TRIGGER_ATTR}="1"]:hover {
         border-color: #6CE8A4;
         color: #6CE8A4;
-        background: #2A363A;
+        background: linear-gradient(160deg, #2A363A 0%, #1F292D 100%);
       }
       /* mint */
       html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] {
-        background: #F6F2DF;
+        background: linear-gradient(160deg, #FAF6E6 0%, #F4EED7 100%);
         border-color: #234A42;
         color: #1D3B35;
-        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.34);
+        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.34), 0 4px 12px -4px rgba(29, 59, 53, 0.14);
+      }
+      html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(35, 74, 66, 0.28);
+      }
+      html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 2px 0 rgba(35, 74, 66, 0.36), 0 8px 22px -4px rgba(29, 59, 53, 0.22);
       }
       html[${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"]:hover {
         border-color: #D8573A;
@@ -3546,42 +3619,58 @@ export function createDesktopNavigatorController({
         background: #FAF6E6;
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] {
-        background: #132622;
+        background: linear-gradient(160deg, #19322C 0%, #132622 100%);
         border-color: #7EC5A9;
         color: #F6F2DF;
-        box-shadow: 0 2px 0 rgba(8, 20, 17, 0.62);
+        box-shadow: 0 2px 0 rgba(8, 20, 17, 0.62), 0 6px 16px -6px rgba(0, 0, 0, 0.44);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(126, 197, 169, 0.36);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 2px 0 rgba(8, 20, 17, 0.68), 0 10px 24px -6px rgba(0, 0, 0, 0.54);
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="mint"] [${TRIGGER_ATTR}="1"]:hover {
         border-color: #F27B5E;
         color: #F27B5E;
-        background: #19322C;
+        background: #1E3B34;
       }
-      /* glass */
+      /* glass (system) */
       html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] {
-        width: 26px;
-        height: 26px;
-        padding: 0;
-        border: none;
-        background: transparent;
-        box-shadow: none;
-        color: rgba(51, 65, 85, 0.72);
-        margin: 0 4px 0 0;
+        border-radius: 9999px;
+        border: 1px solid rgba(128, 136, 148, 0.36);
+        background: linear-gradient(160deg, rgba(255, 255, 255, 0.86) 0%, rgba(244, 247, 252, 0.72) 100%);
+        backdrop-filter: blur(14px) saturate(160%);
+        -webkit-backdrop-filter: blur(14px) saturate(160%);
+        color: #1E293B;
+        box-shadow: 0 2px 8px -2px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.92);
       }
-      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-label {
-        display: none;
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(100, 116, 139, 0.32);
+      }
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 8px 22px -4px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.92);
       }
       html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"]:hover {
-        background: rgba(15, 23, 42, 0.07);
+        border-color: rgba(10, 122, 255, 0.50);
+        background: rgba(255, 255, 255, 0.96);
         color: #0A7AFF;
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] {
-        background: transparent;
-        border: none;
-        box-shadow: none;
-        color: rgba(226, 232, 240, 0.72);
+        border: 1px solid rgba(186, 194, 206, 0.32);
+        background: linear-gradient(160deg, rgba(38, 46, 58, 0.84) 0%, rgba(24, 30, 40, 0.76) 100%);
+        color: rgba(241, 245, 249, 0.92);
+        box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"] .ag-nav-trigger-sep {
+        background: rgba(203, 213, 225, 0.30);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        box-shadow: 0 10px 24px -4px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.18);
       }
       html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"]:hover {
-        background: rgba(255, 255, 255, 0.12);
+        border-color: rgba(100, 210, 255, 0.56);
+        background: rgba(46, 56, 70, 0.92);
         color: #64D2FF;
       }
     `;
@@ -3607,6 +3696,16 @@ export function createDesktopNavigatorController({
 
   function findMainComposerFooter() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    if (typeof hostAdapter?.findComposerFooter === 'function') {
+      try {
+        return hostAdapter.findComposerFooter({
+          isVisible: isElementVisibleForTrigger,
+          nonMainSelector: NON_MAIN_COMPOSER_SELECTOR,
+        });
+      } catch {
+        return null;
+      }
+    }
     const candidates = document.querySelectorAll('.agy-composer-footer');
     let fallback = null;
     for (const footer of candidates) {
@@ -3772,6 +3871,17 @@ export function createDesktopNavigatorController({
 
   function resolveDockContainer(footer = findMainComposerFooter()) {
     if (!footer) return null;
+    if (typeof hostAdapter?.resolveDockContainer === 'function') {
+      try {
+        return hostAdapter.resolveDockContainer(footer, {
+          isPluginDockChild,
+          getElementChildren,
+          nonMainSelector: NON_MAIN_COMPOSER_SELECTOR,
+        });
+      } catch {
+        return footer;
+      }
+    }
     const nativeKids = getElementChildren(footer).filter((c) => !isPluginDockChild(c));
     if (nativeKids.length >= 2) {
       return nativeKids[nativeKids.length - 1];
@@ -3808,6 +3918,7 @@ export function createDesktopNavigatorController({
     el.setAttribute(FINDER_UI_ATTR, '1');
     el.setAttribute('data-ag-zh-ui', '1');
     el.setAttribute('translate', 'no');
+    applyExtraRootAttrs(el);
     Object.assign(el.style, {
       position: 'fixed',
       width: '3px',
@@ -4089,8 +4200,8 @@ export function createDesktopNavigatorController({
     isTriggerCurrentlyDocked = false;
 
     const rect = triggerBtn.getBoundingClientRect?.();
-    const w = rect && rect.width > 0 ? rect.width : 54;
-    const h = rect && rect.height > 0 ? rect.height : 27;
+    const w = rect && rect.width > 0 ? rect.width : 76;
+    const h = rect && rect.height > 0 ? rect.height : 30;
     const vw = Number(window.innerWidth) || 1280;
     const vh = Number(window.innerHeight) || 800;
     const rawPos = posOverride || floatingPos || parseStoredFloatingPos(loadTriggerPref(POS_STORAGE_KEY));
@@ -4108,7 +4219,7 @@ export function createDesktopNavigatorController({
     if (triggerBtn) {
       if (triggerDocked && container) {
         applyDockedTriggerLayout();
-      } else if (!triggerDocked) {
+      } else if (!triggerDocked || (FALLBACK_FLOAT_WHEN_NO_FOOTER && !container)) {
         applyFloatingTriggerLayout();
       }
     }
@@ -4242,7 +4353,7 @@ export function createDesktopNavigatorController({
     }
 
     const onPointerDown = (e) => {
-      if (!e || (e.button !== undefined && e.button !== 0)) return;
+      if (!e || (e.button !== undefined && e.button !== 0) || e.ctrlKey) return;
       triggerDragging = true;
       moved = false;
       startedDocked = isTriggerCurrentlyDocked;
@@ -4263,12 +4374,12 @@ export function createDesktopNavigatorController({
         bottom: btn.style.bottom || '',
       };
 
-      const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0, width: 54, height: 27 };
+      const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0, width: 74, height: 27 };
       startX = Number(e.clientX) || 0;
       startY = Number(e.clientY) || 0;
       originLeft = Number(rect.left) || 0;
       originTop = Number(rect.top) || 0;
-      originWidth = Number(rect.width) > 0 ? Number(rect.width) : 54;
+      originWidth = Number(rect.width) > 0 ? Number(rect.width) : 74;
       originHeight = Number(rect.height) > 0 ? Number(rect.height) : 27;
       dragLeft = originLeft;
       dragTop = originTop;
@@ -4545,7 +4656,7 @@ export function createDesktopNavigatorController({
     }
     const footer = findMainComposerFooter();
     const container = resolveDockContainer(footer);
-    if (triggerDocked && !container) {
+    if (triggerDocked && !container && !FALLBACK_FLOAT_WHEN_NO_FOOTER) {
       const hadTrigger = Boolean(triggerBtn);
       if (triggerDragCleanup) {
         try {
@@ -4598,24 +4709,38 @@ export function createDesktopNavigatorController({
     triggerBtn.setAttribute(FINDER_UI_ATTR, '1');
     triggerBtn.setAttribute('data-ag-zh-ui', '1');
     triggerBtn.setAttribute('translate', 'no');
+    applyExtraRootAttrs(triggerBtn);
     triggerBtn.setAttribute('aria-label', getTextLabels().searchTip);
     triggerBtn.setAttribute('title', getTextLabels().searchTip);
     triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
     triggerBtn.innerHTML =
-      '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+      '<svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.2" y2="16.2"></line></svg>';
+    const triggerSepEl = document.createElement('span');
+    triggerSepEl.className = 'ag-nav-trigger-sep';
+    triggerSepEl.setAttribute('aria-hidden', 'true');
+    triggerBtn.appendChild(triggerSepEl);
     triggerLabelEl = document.createElement('span');
     triggerLabelEl.className = 'ag-nav-trigger-label';
     triggerLabelEl.textContent = getTextLabels().triggerLabel;
     triggerBtn.appendChild(triggerLabelEl);
     triggerBtn.addEventListener('click', (e) => {
+      if (e?.ctrlKey) return;
       if (triggerBtn && triggerBtn.__agSuppressClickUntil && Date.now() < triggerBtn.__agSuppressClickUntil) return;
       e.stopPropagation?.();
-      closeTriggerMenu();
-      openSearch('current');
+      if (triggerMenuOpen) {
+        closeTriggerMenu();
+        return;
+      }
+      if (modalOpen) {
+        closeSearch();
+      } else {
+        openSearch('current');
+      }
     });
     triggerContextMenuHandler = (e) => {
       e.preventDefault?.();
       e.stopPropagation?.();
+      if (triggerBtn) triggerBtn.__agSuppressClickUntil = Date.now() + 350;
       toggleTriggerMenu();
     };
     triggerBtn.addEventListener('contextmenu', triggerContextMenuHandler);
@@ -4645,6 +4770,7 @@ export function createDesktopNavigatorController({
     railHost.setAttribute(FINDER_UI_ATTR, '1');
     railHost.setAttribute('data-ag-zh-ui', '1');
     railHost.setAttribute('translate', 'no');
+    applyExtraRootAttrs(railHost);
     railHost.style.position = 'fixed';
     railHost.style.top = '0';
     railHost.style.right = '0';
@@ -4788,6 +4914,7 @@ export function createDesktopNavigatorController({
     modalHost.setAttribute(FINDER_UI_ATTR, '1');
     modalHost.setAttribute('data-ag-zh-ui', '1');
     modalHost.setAttribute('translate', 'no');
+    applyExtraRootAttrs(modalHost);
     modalHost.style.position = 'fixed';
     modalHost.style.top = '0';
     modalHost.style.left = '0';
@@ -4952,15 +5079,14 @@ export function createDesktopNavigatorController({
 
   function getThemeShortLabel(themeId, curLang) {
     if (curLang === 'en') {
-      const enMap = { mix: 'Mix', apollo: 'Apollo', mint: 'Mint', sky: 'Sky', glass: 'Glass' };
-      return enMap[themeId] || enMap.mix;
+      const enMap = { apollo: 'Apollo', mint: 'Mint', sky: 'Sky', glass: 'System' };
+      return enMap[themeId] || enMap.apollo;
     }
-    const zhMap = { mix: '混搭', apollo: '阿波罗', mint: '薄荷', sky: '晴空', glass: '玻璃' };
-    return zhMap[themeId] || zhMap.mix;
+    const zhMap = { apollo: '阿波罗', mint: '薄荷', sky: '晴空', glass: '系统' };
+    return zhMap[themeId] || zhMap.apollo;
   }
 
   function getThemeDotBg(themeId, dark) {
-    if (themeId === 'mix') return 'linear-gradient(135deg, #2D6E96 50%, #DD4F22 50%)';
     if (themeId === 'apollo') return dark ? '#6CE8A4' : '#2D6E96';
     if (themeId === 'mint') return dark ? '#7EC5A9' : '#4F8C7C';
     if (themeId === 'sky') return dark ? '#F06449' : '#DD4F22';
@@ -5245,7 +5371,7 @@ export function createDesktopNavigatorController({
       }
       .af-theme-swatches {
         display: grid;
-        grid-template-columns: repeat(5, 1fr);
+        grid-template-columns: repeat(4, 1fr);
         gap: 4px;
         padding: 2px 6px 6px;
         box-sizing: border-box;
@@ -5325,6 +5451,7 @@ export function createDesktopNavigatorController({
     triggerMenuHost.setAttribute(FINDER_UI_ATTR, '1');
     triggerMenuHost.setAttribute('data-ag-zh-ui', '1');
     triggerMenuHost.setAttribute('translate', 'no');
+    applyExtraRootAttrs(triggerMenuHost);
     triggerMenuHost.style.position = 'fixed';
     triggerMenuHost.style.top = '0';
     triggerMenuHost.style.left = '0';
@@ -5478,6 +5605,7 @@ export function createDesktopNavigatorController({
 
   function openTriggerMenu() {
     if (!enabled) return;
+    closeSearch();
     ensureTriggerMenu();
     if (!triggerMenuRoot) return;
     syncTheme();
@@ -6218,8 +6346,15 @@ export function createDesktopNavigatorController({
       primaryBtn.type = 'button';
       primaryBtn.className = 'nav-act-btn';
       const isLocating = activeTab === 'current' && locatingItemId === item.id;
+      const canOpenHistoryConv = Boolean(activeTab === 'history' && onOpenConversation && item.convId);
       primaryBtn.textContent =
-        activeTab === 'current' ? (isLocating ? t.actionLocating : t.actionLocate) : t.actionCopy;
+        activeTab === 'current'
+          ? isLocating
+            ? t.actionLocating
+            : t.actionLocate
+          : canOpenHistoryConv
+            ? t.actionOpen
+            : t.actionCopy;
       if (isLocating) {
         primaryBtn.disabled = true;
       }
@@ -6247,6 +6382,19 @@ export function createDesktopNavigatorController({
       });
 
       actions.appendChild(primaryBtn);
+      if (canOpenHistoryConv) {
+        const copyHistBtn = document.createElement('button');
+        copyHistBtn.type = 'button';
+        copyHistBtn.className = 'nav-act-btn';
+        copyHistBtn.textContent = t.actionCopy;
+        copyHistBtn.addEventListener('click', async (e) => {
+          e.stopPropagation?.();
+          const copyPayload = item.text || (item.urls?.[0] ?? '');
+          const copied = await copyText(copyPayload);
+          showToast(copied ? t.toastCopiedText : t.toastCopyFailed, true);
+        });
+        actions.appendChild(copyHistBtn);
+      }
       if (canAnnotateSafe()) {
         actions.appendChild(annotBtn);
       }
@@ -6465,6 +6613,23 @@ export function createDesktopNavigatorController({
     if (!item) return;
     if (activeTab === 'current') {
       await locateItemWithScrollAndFallback(item, searchQuery, { focusFilter: activeFilter });
+    } else if (onOpenConversation && item.convId) {
+      const t = getTextLabels();
+      let opened = false;
+      try {
+        const res = await onOpenConversation(item);
+        opened = res === true || res?.navigated === true;
+      } catch {
+        opened = false;
+      }
+      if (opened) {
+        showToast(t.toastOpenedConv, false);
+        closeSearch();
+        return;
+      }
+      const copyPayload = item.text || (item.urls?.[0] ?? '');
+      const copied = await copyText(copyPayload);
+      showToast(copied ? t.toastOpenFallbackCopied : t.toastCopyFailed, true);
     } else {
       const copyPayload = item.text || (item.urls?.[0] ?? '');
       const copied = await copyText(copyPayload);
@@ -6670,6 +6835,7 @@ export function createDesktopNavigatorController({
 
   function openSearch(tab = 'current') {
     if (!enabled) return;
+    closeTriggerMenu();
     if (!mounted) start();
     if (!modalRoot) return;
     clearHistoryIfConversationChanged();
@@ -6928,7 +7094,12 @@ export function createDesktopNavigatorController({
       ) {
         return;
       }
-      if (triggerBtn && (t === triggerBtn || triggerBtn.contains?.(t))) return;
+      if (
+        triggerBtn &&
+        (t === triggerBtn || triggerBtn.contains?.(t) || e?.composedPath?.()?.includes?.(triggerBtn))
+      ) {
+        return;
+      }
       closeTriggerMenu();
     };
     triggerMenuResizeHandler = () => {

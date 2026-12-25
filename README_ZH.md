@@ -1,7 +1,7 @@
 <div align="center">
   <h1>agent-finder</h1>
-  <p><b>面向 AI 编程智能体的时间轴导航与全文检索插件 — 首发支持 Antigravity 桌面版。</b></p>
-  <p>右侧边缘悬停鱼眼时间轴、压缩前完整历史找回、同项目跨对话全文检索，内置 3 套复古未来主义视觉主题，另提供默认「复古混搭」与原版「经典液态玻璃」。<br>零外部依赖 · 零改包保签名 · 纯本机只读零上传。</p>
+  <p><b>面向 AI 编程智能体的时间轴导航与全文检索插件 — 已完整支持 Antigravity 桌面版 + Codex 桌面版（<code>/Applications/ChatGPT.app</code>）+ DeepSeek Harness 桌面版（<code>/Applications/DeepSeek Harness.app</code>）。</b></p>
+  <p>右侧边缘悬停鱼眼时间轴、压缩前完整历史找回、同项目跨对话全文检索，内置 4 套统一外观（阿波罗 / 薄荷 / 晴空 / 系统）。<br>零外部依赖 · 零改包保签名 · 纯本机只读零上传。</p>
   <p>
     <a href="./README.md">English</a> ·
     <a href="./README_ZH.md"><b>简体中文</b></a>
@@ -15,38 +15,38 @@
 </div>
 
 <p align="center">
-  <img src="./docs/screenshots/theme-apollo.png" alt="agent-finder — 阿波罗控制台主题搜索浮层预览" width="100%" />
+  <img src="./docs/screenshots/theme-apollo.png" alt="agent-finder — 阿波罗主题搜索浮层预览" width="100%" />
   <br />
-  <sub><em>阿波罗控制台主题预览（纯虚构演示数据）：当前对话全文检索、关键词高亮、标星筛选与底部主题/语言/快捷键快捷设置。</em></sub>
+  <sub><em>阿波罗主题预览（纯虚构演示数据）：当前对话全文检索、关键词高亮、标星筛选与底部主题/语言/快捷键快捷设置。</em></sub>
 </p>
 
 ---
 
 ## 界面与多主题实景预览
 
-右键点击底栏「检索 / Find」按钮或直接点击搜索浮层底栏标签，即可在 **3 套复古未来主义视觉主题**（**阿波罗控制台**、**薄荷鼠尾草画报**、**加州晴空机柜**）、默认「**复古混搭**」（阿波罗时间轴 + 晴空机柜搜索浮层）以及原版「**经典液态玻璃**」（浅/深色自适应，不属于上述 3 套复古未来主义主题）之间切换。以下截图均使用纯虚构演示数据渲染，不含任何个人项目与隐私信息：
+右键点击底栏「检索 / Find」按钮或直接点击搜索浮层底栏标签，即可在 **4 套统一外观**（**阿波罗**、**薄荷**、**晴空**、**系统**，默认「阿波罗」）之间切换；选定任一套后，底栏检索按钮、搜索浮层与右侧时间轴会同步保持一致。以下截图均使用纯虚构演示数据渲染，不含任何个人项目与隐私信息：
 
-### 3 套复古未来主义主题
+### 4 套统一外观
 
-#### 1. 阿波罗控制台（Apollo）— 当前对话检索
+#### 1. 阿波罗（Apollo · 默认）— 当前对话检索
 暖银灰控制台质感与高对比度琥珀关键词高亮，支持标星筛选与快捷键一键重录。
 
-![agent-finder 阿波罗控制台主题](./docs/screenshots/theme-apollo.png)
+![agent-finder 阿波罗主题](./docs/screenshots/theme-apollo.png)
 
-#### 2. 薄荷鼠尾草画报（Mint Editorial）— 同项目跨对话历史
+#### 2. 薄荷（Mint）— 同项目跨对话历史
 奶油纸底色 + 鼠尾草绿强调色，跨会话聚合同一项目里的提问、链接与媒体文件。
 
-![agent-finder 薄荷鼠尾草画报主题](./docs/screenshots/theme-mint.png)
+![agent-finder 薄荷主题](./docs/screenshots/theme-mint.png)
 
-#### 3. 加州晴空机柜（Sky Rack）— 当前对话检索
-象牙白纸底 + 钴蓝与暖橙强调色，与阿波罗、薄荷画报采用同一搜索浮层构图，方便横向对比三套配色。
+#### 3. 晴空（Sky）— 当前对话检索
+象牙白纸底 + 钴蓝与暖橙强调色，与阿波罗、薄荷采用同一搜索浮层构图，方便横向对比配色。
 
-![agent-finder 加州晴空机柜主题](./docs/screenshots/theme-sky.png)
+![agent-finder 晴空主题](./docs/screenshots/theme-sky.png)
 
-### 原版外观：经典液态玻璃（Liquid Glass · 浅/深色自适应）
-保留原版半透明磨砂玻璃质感（不属于复古未来主义 3 套主题），自动跟随宿主浅/深色模式；下图为浅色模式默认展示效果。
+#### 4. 系统（System · 浅/深色自适应）
+清爽通透的系统原生质感，自动跟随宿主浅/深色模式切换；下图为浅色模式展示效果。
 
-![agent-finder 经典液态玻璃浅色主题](./docs/screenshots/theme-glass.png)
+![agent-finder 系统浅色主题](./docs/screenshots/theme-glass.png)
 
 ### 右侧边缘鱼眼时间轴与独立设置菜单（英文界面）
 鼠标靠近右侧边缘唤出 Dock 式鱼眼放大时间轴与悬停预览气泡，右下角 `Find` 右键展开独立设置菜单。
@@ -64,8 +64,8 @@
 | **右侧边缘鱼眼时间轴** | 长对话翻页找不到历史提问 | 平时隐形零打扰，鼠标靠右边缘显现；macOS Dock 鱼眼凸起波形动效、悬停预览、右键/长按标星、一键回到底部 |
 | **当前对话与压缩前检索** | `/compact` 压缩后页面只剩摘要 | 空格多词 AND 模糊匹配，直接只读读取本机 SQLite 中的**压缩前完整历史**，支持关键词高亮与自动翻页定位 |
 | **同项目跨对话检索** | 记不清某条链接、截图或报错在哪个窗口 | 一键切换「同项目历史」页签，聚合同一 Git 仓库/工作区的往期对话；支持 `全部 / 我的提问 / 链接 URL / 图片与文件 / 仅看标星` |
-| **独立设置、多主题与零阻尼自由拖拽** | 不依赖任何其他插件即可完整使用 | 右键点击「检索 / Find」按钮（或使用搜索浮层页脚胶囊）即可切换 **3 套复古未来主义主题（阿波罗 / 薄荷画报 / 晴空机柜）**、默认「复古混搭」与原版「经典液态玻璃」、语言（`自动 / 中文 / EN`）、右侧时间轴显隐与自定义快捷键（默认 `⌘⇧K`）；「检索 / Find」按钮内置零阻尼纯跟手拖拽，支持底栏换位、纵向拉脱全屏自由摆放与拖回底栏磁吸归位 |
-| **零改包与无感共存** | 改包破坏签名导致「已损坏」 | 全程不修改 `/Applications/Antigravity.app`；通过共享冷启动锁与 **AGY Plus** 无缝共存 |
+| **独立设置、多主题与零阻尼自由拖拽** | 不依赖任何其他插件即可完整使用 | 右键点击「检索 / Find」按钮（或使用搜索浮层页脚胶囊）即可切换 **4 套统一外观（阿波罗 / 薄荷 / 晴空 / 系统，默认阿波罗）**、语言（`自动 / 中文 / EN`）、右侧时间轴显隐与自定义快捷键（默认 `⌘⇧K`）；「检索 / Find」按钮内置零阻尼纯跟手拖拽，支持底栏换位、纵向拉脱全屏自由摆放与拖回底栏磁吸归位 |
+| **零改包与无感共存** | 改包破坏签名导致「已损坏」 | 全程不修改 `/Applications/Antigravity.app`、`/Applications/ChatGPT.app` 与 `/Applications/DeepSeek Harness.app`；同一个后台守护进程自动同时守护三大桌面端，通过共享冷启动锁（`antigravity-cdp-relaunch-desktop.lock` / `agent-cdp-relaunch-codex.lock` / `agent-cdp-relaunch-dsh.lock`）与 **AGY Plus / agent-mark** 无缝共存 |
 
 ---
 
@@ -79,14 +79,24 @@ agent-finder/
 │   ├── core/search-engine.js          # 跨客户端通用搜索、排序、高亮、URL 提取与本地存储
 │   ├── ui/finder-ui.js                # 通用 Shadow DOM 鱼眼时间轴、搜索浮层与独立设置菜单
 │   └── adapters/
-│       └── antigravity/               # Antigravity 桌面版适配器（CDP + 本机只读 SQLite）
-│           ├── overlay-entry.js       # 独立 window.__agentFinder* 运行入口
-│           ├── proto-reader.mjs       # 精简只读 Protobuf 解析器
-│           ├── history-collector.mjs  # 同项目与压缩前历史采集器
-│           ├── relaunch-lock.mjs      # 跨进程防双重启协调锁（与 AGY Plus 共享）
-│           ├── apps.mjs / targets.mjs # 进程树归属与回环白名单校验
-│           └── cdp-daemon.mjs / cli.mjs
-├── tools/build.mjs                    # 零依赖构建脚本（支持 --check）
+│       ├── antigravity/               # Antigravity 桌面版适配器（CDP + 本机只读 SQLite）
+│       │   ├── overlay-entry.js       # 独立 window.__agentFinder* 运行入口
+│       │   ├── proto-reader.mjs       # 精简只读 Protobuf 解析器
+│       │   ├── history-collector.mjs  # 同项目与压缩前历史采集器
+│       │   ├── relaunch-lock.mjs      # 跨进程防双重启协调锁（Antigravity + Codex + DSH）
+│       │   ├── apps.mjs / targets.mjs # 进程树归属、回环白名单与页面内执行期 Origin 守卫
+│       │   └── cdp-daemon.mjs / cli.mjs
+│       ├── codex/                     # Codex 桌面版（/Applications/ChatGPT.app）适配器
+│       │   ├── app.mjs                # 应用识别、严格进程前缀校验与 DevToolsActivePort 探测
+│       │   ├── targets.mjs            # app://-/ target 白名单与执行期 Origin 守卫
+│       │   ├── history-collector.mjs  # 严格只读 state_5 / thread_history_1 SQLite + JSONL 降级采集
+│       │   └── overlay-entry.js       # Codex DOM 适配、线程跳转与 agent-mark 自动联动
+│       └── dsh/                       # DeepSeek Harness 桌面版（/Applications/DeepSeek Harness.app）适配器
+│           ├── app.mjs                # 应用识别、含空格严格进程校验与 DevToolsActivePort 探测
+│           ├── targets.mjs            # dsh-app://app/ target 白名单与执行期 Origin 守卫
+│           ├── history-collector.mjs  # 严格只读 zstd 多帧 ~/.dsh/sessions 历史采集
+│           └── overlay-entry.js       # DSH DOM 适配、宿主划词层避让与 agent-mark 自动联动
+├── tools/build.mjs                    # 零依赖三端构建脚本（支持 --check SHA256 校验）
 ├── mac/                               # LaunchAgent 与安装 / 更新 / 卸载脚本
 └── tests/                             # Node.js 22 原生回归测试
 ```
@@ -94,22 +104,23 @@ agent-finder/
 | 适配客户端 | 当前状态 | 说明 |
 | --- | --- | --- |
 | **Antigravity 桌面版**（macOS） | ✅ 已可用 | 零改包事件驱动 CDP + 只读 SQLite 历史 |
-| **Claude Code** | 🔜 规划中 | 复用同一套 `core` 与 `ui` 原语 |
-| **Codex** | 🔜 规划中 | 复用同一套 `core` 与 `ui` 原语 |
+| **Codex 桌面版**（`/Applications/ChatGPT.app`，macOS） | ✅ 已可用 | 零改包直通 CDP（`DevToolsActivePort` + `app://-/`）+ 只读 SQLite/JSONL 历史与跨对话跳转 |
+| **DeepSeek Harness 桌面版**（`/Applications/DeepSeek Harness.app`，macOS） | ✅ 已可用 | 零改包直通 CDP（`DevToolsActivePort` + `dsh-app://app/`）+ 严格只读 zstd `~/.dsh/sessions` 历史与跨对话跳转 |
+| **Claude Code** | 🔜 规划中 | 后续适配目标，复用同一套 `core` 与 `ui` 原语 |
 
 ---
 
 ## 隐私与安全
 
-- **纯本机只读**：仅以只读方式读取 Antigravity 本机对话 SQLite（无 WAL 时优先 `immutable=1`），不写数据库、不联网、无统计上报。
-- **回环 + 进程树双重校验**：CDP 调试端口仅绑定 `127.0.0.1`，推送历史前校验页面端口属于当前 Antigravity 主进程树、Origin 一致且随机文档令牌匹配。
-- **零外部依赖**：纯 Node.js 22+ 原生实现（建议 Node.js 22.13+ 以启用内置 `node:sqlite`）。
+- **纯本机只读**：严格以只读方式读取 Antigravity（`~/.gemini/antigravity/conversations/*.db`）、Codex（`~/.codex/state_5.sqlite`、`~/.codex/thread_history_1.sqlite`、`~/.codex/sessions/**/*.jsonl`）与 DeepSeek Harness（`~/.dsh/sessions/*/*/session.v4.jsonl.zstd`），绝不对 `~/.codex/` 或 `~/.dsh/` 执行任何写操作、不联网、无统计上报。
+- **回环 + 进程树 + 页面内 Origin 三重校验**：CDP 调试端口仅绑定 `127.0.0.1` 并校验进程树归属；注入载荷顶部自带执行期 `location` 守卫（Antigravity 仅放行 `file:`/`vscode-file:`/`vscode-webview:`/回环；Codex 仅放行 `app://-/`；DeepSeek Harness 仅放行 `dsh-app://app/`），任何外部域名零注入；推送历史前校验 Origin 与随机文档令牌。
+- **零外部依赖**：纯 Node.js 22+ 原生实现（建议 Node.js 22.15+ 以同时启用内置 `node:sqlite` 与 `zlib.zstdDecompressSync`）。
 
 ---
 
 ## 安装方式
 
-- **系统要求**：macOS 13+、Node.js 22+（推荐 22.13+）、已安装 `Antigravity.app`
+- **系统要求**：macOS 13+、Node.js 22+（推荐 22.15+）、已安装 **Antigravity Desktop**（`Antigravity.app`）、**Codex Desktop**（`/Applications/ChatGPT.app`，Bundle ID `com.openai.codex`）或 **DeepSeek Harness Desktop**（`/Applications/DeepSeek Harness.app`，Bundle ID `com.deepseek.dsh`）任一客户端即可安装
 
 ### 方式一：命令行安装
 
@@ -140,7 +151,7 @@ chmod +x mac/install.sh Install-Agent-Finder.command Update-Agent-Finder.command
 
 如果你同时安装了独立长文批注插件 [agent-mark](https://github.com/sptang2027/agent-mark) 或 [AGY Plus](https://github.com/sptang2027/agy-plus)（中英文切换与额度上下文双环）：
 
-- **共享防双重启锁**：各插件共同遵守 `antigravity-cdp-relaunch-desktop.lock`，冷启动绝不会把 App 重启两次。
+- **共享防双重启锁**：各插件共同遵守 `antigravity-cdp-relaunch-desktop.lock`（Antigravity）、`agent-cdp-relaunch-codex.lock`（Codex）与 `agent-cdp-relaunch-dsh.lock`（DeepSeek Harness），冷启动绝不会把 App 重启两次；Codex 与 DeepSeek Harness 优雅退出失败或超时绝不强发 `SIGTERM`，保护未保存内容。
 - **零阻尼自包含拖拽与共享底栏协议**：`检索 / Find` 按钮自带零阻尼纯跟手拖拽状态机（单独安装即可底栏换位、纵向拉脱全屏自由摆放、拖回底栏磁吸归位），通过 `data-agent-dock-id="nav"`、`data-agent-self-drag="1"` 与共享键 `agentDockOrderV1` / `agent-dock:sync` 事件与同底栏的 `中 / EN` 拨片、`额度双环` 等兄弟微件无缝协同排序。
 - **全局命名空间完全隔离**：`agent-finder` 仅使用 `window.__agentFinder*`，界面根节点挂 `data-agent-finder-ui="1"` 与 `data-ag-zh-ui="1"`，不会被汉化引擎误改。
 - **自动联动长文批注**：优先接入 `agent-mark` 的 `window.__agentMarkBridge`（向下兼容旧版 `window.__agAnnotatorBridge`），搜索结果卡自动显示「加批注 / 加入便签」，定位与提取同时兼容跳过 `[data-agent-mark-raw-hidden="1"]` 与 `[data-ag-annot-raw-hidden="1"]`；未安装批注插件时自动隐藏，界面保持干净。

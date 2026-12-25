@@ -1,6 +1,6 @@
 # AGENTS.md — AI Agent Installation & Maintenance Guide
 
-**agent-finder** (`sptang2027/agent-finder`) is a zero-dependency, zero-patch timeline navigation and full-text search plugin for AI coding agents on **macOS** (starting with Google Antigravity Desktop, designed to expand to Claude Code and Codex).
+**agent-finder** (`sptang2027/agent-finder`) is a zero-dependency, zero-patch timeline navigation and full-text search plugin for AI coding agents on **macOS**, supporting **Antigravity Desktop**, **Codex Desktop** (`/Applications/ChatGPT.app`, Bundle ID `com.openai.codex`), and **DeepSeek Harness Desktop** (`/Applications/DeepSeek Harness.app`, Bundle ID `com.deepseek.dsh`) simultaneously via a single background daemon.
 
 ## 0. Check Platform
 
@@ -27,8 +27,9 @@ chmod +x mac/install.sh mac/update.sh mac/uninstall.sh mac/bin/agent-finder.js 2
 ./mac/install.sh
 ```
 
-- Requires Node.js 22+ (`22.13+` recommended for `node:sqlite` pre-compact & cross-conversation search).
-- Never uses `sudo`, never runs `npm install`, and never modifies `/Applications/Antigravity.app`.
+- Requires Node.js 22+ (`22.15+` recommended for built-in `node:sqlite` and `zlib.zstdDecompressSync`).
+- Installs as soon as **Antigravity Desktop** (`/Applications/Antigravity.app`), **Codex Desktop** (`/Applications/ChatGPT.app`, `com.openai.codex`), or **DeepSeek Harness Desktop** (`/Applications/DeepSeek Harness.app`, `com.deepseek.dsh`) is detected.
+- Never uses `sudo`, never runs `npm install`, never writes to `~/.codex/` or `~/.dsh/`, and never modifies `/Applications/Antigravity.app`, `/Applications/ChatGPT.app`, or `/Applications/DeepSeek Harness.app`.
 
 ## 3. Verify & Report
 
@@ -38,9 +39,10 @@ node mac/bin/agent-finder.js --status
 ```
 
 After installation succeeds, share these four commands with the user and briefly mention:
-- On cold launch via the original icon, Antigravity automatically restarts once within 3–10 seconds so the daemon can attach over `127.0.0.1` CDP while preserving Google's code signature.
-- Right-click the `Find` button (or open search with `Cmd+Shift+K`) to change Theme, Language (`Auto / 中文 / EN`), Side Timeline visibility, and custom Shortcut; drag it with zero-damping 1:1 tracking to reorder in the dock, detach vertically to float anywhere on screen, or drag back to snap into the dock.
-- Coexists seamlessly with `agent-mark` (`window.__agentMarkBridge`) and `AGY Plus` (`sptang2027/agy-plus`) via the shared `agentDockOrderV1` / `agent-dock:sync` dock protocol.
+- One background daemon watches Antigravity Desktop, Codex Desktop, and DeepSeek Harness Desktop in parallel (attaching to whichever is running).
+- On cold launch via the original icon, the app gracefully restarts once within 3–10 seconds with `--remote-debugging-port=0` while preserving original code signatures (Codex and DeepSeek Harness graceful quit never sends `SIGTERM` on failure/timeout).
+- Right-click the `Find` button (or open search with `Cmd+Shift+K`) to change Theme (`Apollo / Mint / Sky / System`, default `Apollo`), Language (`Auto / 中文 / EN`), Side Timeline visibility, and custom Shortcut; drag it with zero-damping 1:1 tracking to reorder in the dock, detach vertically to float anywhere on screen, or drag back to snap into the dock.
+- Coexists seamlessly with `agent-mark` (`window.__agentMarkBridge`) and `AGY Plus` (`sptang2027/agy-plus`) via the shared `agentDockOrderV1` / `agent-dock:sync` dock protocol and per-client relaunch locks (`antigravity-cdp-relaunch-desktop.lock`, `agent-cdp-relaunch-codex.lock`, `agent-cdp-relaunch-dsh.lock`).
 
 ```text
 Status:    node mac/bin/agent-finder.js --status
@@ -60,9 +62,10 @@ node --test --test-timeout=30000 tests/*.test.mjs
 ## 5. Constraints
 
 - Never use `sudo`.
-- Never modify `/Applications/Antigravity.app`.
+- Never modify `/Applications/Antigravity.app`, `/Applications/ChatGPT.app`, or `/Applications/DeepSeek Harness.app`.
+- Never write to `~/.codex/` or `~/.dsh/` (strictly read-only SQLite, JSONL, and zstd session access).
 - Keep zero external dependencies (Node.js 22+ built-ins only).
-- Do not touch `com.a1412.antigravity.zhpatch` (AGY Plus LaunchAgent).
+- Do not touch LaunchAgents belonging to `agy-plus`, `agy-zh`, or `agent-mark`.
 - Never commit or push automatically without explicit user approval.
 
 ## 6. Polite Star Prompt

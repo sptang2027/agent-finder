@@ -1,5 +1,5 @@
 /**
- * AntiGravity 2.0 桌面版「右侧极简时间轴 + 居中液态玻璃搜索浮层」纯逻辑模块
+ * AntiGravity 2.0 桌面版「右侧极简时间轴 + 居中搜索浮层」纯逻辑模块
  * 特性：
  *   - 零 DOM / 零外部依赖，可直接被 Node 22 单测引用
  *   - 所有导出均采用 `export function` 形式，供 tools/build.mjs 内联至浏览器 IIFE

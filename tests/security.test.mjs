@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { APP_DESKTOP, findMainProcess, hasDebugPortFlag, isPidDescendantOf, parseListeningPorts, parsePsOutput } from '../src/adapters/antigravity/apps.mjs';
-import { isTrustedDesktopUiOrigin } from '../src/adapters/antigravity/cdp-daemon.mjs';
+import { APP_DESKTOP, findMainProcess, hasDebugPortFlag, isPidDescendantOf, parseListeningPorts, parsePsOutput, readProcessTable } from '../src/adapters/antigravity/apps.mjs';
+import { isTrustedDesktopUiOrigin, waitForProcessExit } from '../src/adapters/antigravity/cdp-daemon.mjs';
 import {
   acquireRelaunchLock,
   DEFAULT_RELAUNCH_LOCK_TTL_MS,
@@ -136,4 +136,24 @@ test('relaunch-lock provides mutual exclusion, covers full exit wait, serializes
   const recoveredDead = acquireRelaunchLock(lockPath, DEFAULT_RELAUNCH_LOCK_TTL_MS, { pid: process.pid, now: 21000 });
   assert.equal(recoveredDead.acquired, true);
   assert.equal(releaseRelaunchLock(recoveredDead), true);
+});
+
+test('readProcessTable scopes to current UID and waitForProcessExit distinguishes EPERM from ESRCH', async () => {
+  const procs = readProcessTable();
+  assert.ok(Array.isArray(procs) && procs.length > 0, 'current-user process table should be readable');
+  assert.ok(procs.some((p) => p.pid === process.pid), 'should include current test process');
+
+  const esrchExited = await waitForProcessExit(12345, 500, () => {
+    const err = new Error('No such process');
+    err.code = 'ESRCH';
+    throw err;
+  });
+  assert.equal(esrchExited, true, 'ESRCH must be treated as exited');
+
+  const epermExited = await waitForProcessExit(12345, 500, () => {
+    const err = new Error('Operation not permitted');
+    err.code = 'EPERM';
+    throw err;
+  });
+  assert.equal(epermExited, false, 'EPERM must NOT be mistaken for process exit');
 });

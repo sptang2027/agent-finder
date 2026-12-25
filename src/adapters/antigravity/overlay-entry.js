@@ -37,7 +37,7 @@
     railVisible: 'agentFinderRailVisible',
     enabled: 'agentFinderEnabled',
   };
-  const VALID_THEMES = new Set(['mix', 'apollo', 'mint', 'sky', 'glass']);
+  const VALID_THEMES = new Set(['apollo', 'mint', 'sky', 'glass']);
   const NON_MAIN_COMPOSER_SELECTOR =
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
 
@@ -60,7 +60,7 @@
   }
 
   function normalizeTheme(raw) {
-    return VALID_THEMES.has(raw) ? raw : 'mix';
+    return VALID_THEMES.has(raw) ? raw : 'apollo';
   }
 
   function getAnnotatorBridge() {
@@ -95,9 +95,7 @@
   }
 
   function resolveInitialTheme() {
-    const stored = loadPref(STORAGE_KEYS.uiTheme);
-    if (stored && VALID_THEMES.has(stored)) return stored;
-    return 'mix';
+    return normalizeTheme(loadPref(STORAGE_KEYS.uiTheme));
   }
 
   function parseCssColorLuma(raw) {
