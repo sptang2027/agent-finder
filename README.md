@@ -48,10 +48,10 @@ Clean translucent system aesthetic that automatically adapts to light or dark ho
 
 ![agent-finder System theme](./docs/screenshots/theme-glass.png)
 
-### Edge Fisheye Timeline &amp; Standalone Settings Menu (English UI)
-Hovering the right edge reveals the Dock-style fisheye timeline with preview bubble, alongside the standalone right-click settings menu.
+### Edge Fisheye Timeline &amp; 4-Swatch Settings Menu
+Hovering the right edge reveals the Dock-style fisheye timeline with preview bubble, alongside the bottom `🔍 | 检索` capsule and standalone right-click 4-theme swatch menu (Apollo / Mint / Sky / System).
 
-![agent-finder edge fisheye timeline and settings menu](./docs/screenshots/fisheye-timeline.png)
+![agent-finder edge fisheye timeline and 4-swatch settings menu](./docs/screenshots/fisheye-timeline.png)
 
 ---
 

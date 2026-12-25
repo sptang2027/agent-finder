@@ -48,10 +48,10 @@
 
 ![agent-finder 系统浅色主题](./docs/screenshots/theme-glass.png)
 
-### 右侧边缘鱼眼时间轴与独立设置菜单（英文界面）
-鼠标靠近右侧边缘唤出 Dock 式鱼眼放大时间轴与悬停预览气泡，右下角 `Find` 右键展开独立设置菜单。
+### 右侧边缘鱼眼时间轴与 4 色块独立设置菜单
+鼠标靠近右侧边缘唤出 Dock 式鱼眼放大时间轴与悬停预览气泡，右下角 `🔍 | 检索` 竖杠胶囊右键展开全新 4 色块外观菜单（阿波罗 / 薄荷 / 晴空 / 系统）。
 
-![agent-finder 鱼眼时间轴与独立设置菜单](./docs/screenshots/fisheye-timeline.png)
+![agent-finder 鱼眼时间轴与 4 色块独立设置菜单](./docs/screenshots/fisheye-timeline.png)
 
 ---
 
