@@ -10,7 +10,7 @@
     <a href="#安装方式">安装</a> ·
     <a href="#架构与多端规划">架构与规划</a> ·
     <a href="#隐私与安全">隐私与安全</a> ·
-    <a href="#与-agy-plus-无缝共存">AGY Plus 共存</a>
+    <a href="#与-agy-plus--agent-mark-无缝共存">AGY Plus / agent-mark 共存</a>
   </p>
 </div>
 
@@ -64,7 +64,7 @@
 | **右侧边缘鱼眼时间轴** | 长对话翻页找不到历史提问 | 平时隐形零打扰，鼠标靠右边缘显现；macOS Dock 鱼眼凸起波形动效、悬停预览、右键/长按标星、一键回到底部 |
 | **当前对话与压缩前检索** | `/compact` 压缩后页面只剩摘要 | 空格多词 AND 模糊匹配，直接只读读取本机 SQLite 中的**压缩前完整历史**，支持关键词高亮与自动翻页定位 |
 | **同项目跨对话检索** | 记不清某条链接、截图或报错在哪个窗口 | 一键切换「同项目历史」页签，聚合同一 Git 仓库/工作区的往期对话；支持 `全部 / 我的提问 / 链接 URL / 图片与文件 / 仅看标星` |
-| **独立设置与多主题切换** | 不依赖任何其他插件即可完整使用 | 右键点击底栏「检索 / Find」按钮（或使用搜索浮层页脚胶囊）即可切换 **3 套复古未来主义主题（阿波罗 / 薄荷画报 / 晴空机柜）**、默认「复古混搭」与原版「经典液态玻璃」，以及语言（`自动 / 中文 / EN`）、右侧时间轴显隐与自定义快捷键（默认 `⌘⇧K`） |
+| **独立设置、多主题与零阻尼自由拖拽** | 不依赖任何其他插件即可完整使用 | 右键点击「检索 / Find」按钮（或使用搜索浮层页脚胶囊）即可切换 **3 套复古未来主义主题（阿波罗 / 薄荷画报 / 晴空机柜）**、默认「复古混搭」与原版「经典液态玻璃」、语言（`自动 / 中文 / EN`）、右侧时间轴显隐与自定义快捷键（默认 `⌘⇧K`）；「检索 / Find」按钮内置零阻尼纯跟手拖拽，支持底栏换位、纵向拉脱全屏自由摆放与拖回底栏磁吸归位 |
 | **零改包与无感共存** | 改包破坏签名导致「已损坏」 | 全程不修改 `/Applications/Antigravity.app`；通过共享冷启动锁与 **AGY Plus** 无缝共存 |
 
 ---
@@ -136,14 +136,14 @@ chmod +x mac/install.sh Install-Agent-Finder.command Update-Agent-Finder.command
 
 ---
 
-## 与 AGY Plus 无缝共存
+## 与 AGY Plus / agent-mark 无缝共存
 
-如果你同时安装了 [AGY Plus](https://github.com/sptang2027/agy-plus)（中英文切换、额度与上下文双环、AI 长文零遮挡批注）：
+如果你同时安装了独立长文批注插件 [agent-mark](https://github.com/sptang2027/agent-mark) 或 [AGY Plus](https://github.com/sptang2027/agy-plus)（中英文切换与额度上下文双环）：
 
-- **共享防双重启锁**：两边共同遵守 `antigravity-cdp-relaunch-desktop.lock`，冷启动绝不会把 App 重启两次。
-- **底栏三微件丝滑换位**：对话框右下角的 `检索 / Find` 按钮会自动接入 AGY Plus 的 `中 / EN` 拨片和 `额度双环`，支持三微件左右丝滑拖拽换位与磁吸停靠。
+- **共享防双重启锁**：各插件共同遵守 `antigravity-cdp-relaunch-desktop.lock`，冷启动绝不会把 App 重启两次。
+- **零阻尼自包含拖拽与共享底栏协议**：`检索 / Find` 按钮自带零阻尼纯跟手拖拽状态机（单独安装即可底栏换位、纵向拉脱全屏自由摆放、拖回底栏磁吸归位），通过 `data-agent-dock-id="nav"`、`data-agent-self-drag="1"` 与共享键 `agentDockOrderV1` / `agent-dock:sync` 事件与同底栏的 `中 / EN` 拨片、`额度双环` 等兄弟微件无缝协同排序。
 - **全局命名空间完全隔离**：`agent-finder` 仅使用 `window.__agentFinder*`，界面根节点挂 `data-agent-finder-ui="1"` 与 `data-ag-zh-ui="1"`，不会被汉化引擎误改。
-- **自动联动长文批注**：检测到 AGY Plus 的 `window.__agAnnotatorBridge` 时，搜索结果卡自动显示「加批注 / 加入便签」；单独安装 `agent-finder` 时自动隐藏，界面保持干净。
+- **自动联动长文批注**：优先接入 `agent-mark` 的 `window.__agentMarkBridge`（向下兼容旧版 `window.__agAnnotatorBridge`），搜索结果卡自动显示「加批注 / 加入便签」，定位与提取同时兼容跳过 `[data-agent-mark-raw-hidden="1"]` 与 `[data-ag-annot-raw-hidden="1"]`；未安装批注插件时自动隐藏，界面保持干净。
 - **星标与快捷键无缝继承**：继续沿用 `agNavStarsV1` 与 `agNavShortcutV1` 本地存储键，从旧版 AGY Plus 迁移过来的收藏与快捷键直接生效。
 
 ---

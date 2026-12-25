@@ -4030,3 +4030,481 @@ test('右键菜单直选 5 套主题色板与无 AGY Plus 独立运行 + 跨插�
     env2.win.__agentFinderCleanup?.();
   }
 });
+
+test('检索按钮零阻尼自由拖拽：死区防误触、底栏 1:1 换位、纵向拉脱悬浮、resize 钳位、菜单防裁切与无拉扯磁吸归位', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-zero-damping-drag' });
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer.getBoundingClientRect = () => ({ left: 640, top: 696, right: 1020, bottom: 734, width: 380, height: 38 });
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+  rightGroup.getBoundingClientRect = () => ({ left: 680, top: 700, right: 1010, bottom: 728, width: 330, height: 28 });
+
+  const toggleEl = env.doc.createElement('div');
+  toggleEl.setAttribute('data-agent-dock-id', 'toggle');
+  toggleEl.getBoundingClientRect = () => ({ left: 760, top: 700, right: 830, bottom: 727, width: 70, height: 27 });
+
+  const hudEl = env.doc.createElement('div');
+  hudEl.setAttribute('data-agent-dock-id', 'hud');
+  hudEl.getBoundingClientRect = () => ({ left: 836, top: 700, right: 916, bottom: 727, width: 80, height: 27 });
+
+  const sendBtn = env.doc.createElement('button');
+  sendBtn.getBoundingClientRect = () => ({ left: 930, top: 700, right: 990, bottom: 727, width: 60, height: 27 });
+
+  rightGroup.appendChild(toggleEl);
+  rightGroup.appendChild(hudEl);
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  env.body.appendChild(footer);
+
+  const dockSyncEvents = [];
+  env.win.addEventListener('agent-dock:sync', (evt) => {
+    dockSyncEvents.push(evt?.detail);
+  });
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-zero-damping-drag',
+    });
+    t.after(() => {
+      ctrl.cleanup();
+    });
+
+    ctrl.start();
+    const trigger = env.body.querySelector('[data-ag-nav-trigger="1"]');
+    assert.ok(trigger, '应挂载底栏检索按钮');
+    assert.equal(trigger.getAttribute('data-agent-dock-id'), 'nav');
+    assert.equal(trigger.getAttribute('data-agent-self-drag'), '1');
+    assert.equal(trigger.getAttribute('data-agent-finder-ui'), '1');
+    assert.equal(trigger.getAttribute('data-ag-zh-ui'), '1');
+    assert.deepEqual(
+      rightGroup.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['nav', 'toggle', 'hud', 'send'],
+      '初始底栏顺序应为 nav, toggle, hud 位于原生按钮前'
+    );
+
+    let navRect = { left: 694, top: 700, right: 754, bottom: 727, width: 60, height: 27 };
+    trigger.getBoundingClientRect = () => navRect;
+
+    // 1) <= 4px 死区防误触：不启动拖拽，不抑制点击
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 720, clientY: 713 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 723, clientY: 715 });
+    assert.equal(trigger.style.transform || '', '', '<= 4px 位移不得触发拖拽位移');
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 723, clientY: 715 });
+    assert.equal(trigger.__agSuppressClickUntil, undefined, '死区内点击不应抑制 click');
+
+    // 2) 停靠态水平拖拽：零阻尼 1:1 跟手、无缩放、邻居让位、松手写入 agentDockOrderV1 并广播 agent-dock:sync
+    dockSyncEvents.length = 0;
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: 720, clientY: 713 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 830, clientY: 717 });
+    assert.equal(trigger.style.transition, 'none', '拖拽中必须强制 transition: none');
+    assert.equal(
+      trigger.style.transform,
+      'translate3d(110.0px, 4.0px, 0)',
+      '停靠态越过死区应 1:1 跟手，无 0.28 阻尼与 scale 缩放'
+    );
+    assert.ok(!String(trigger.style.transform).includes('scale('), '拖拽中不得包含任何 scale 缩放');
+    assert.ok(toggleEl.style.transform.includes('translate3d('), '邻居微件应产生让位预览位移');
+    const indicator = env.body.querySelector('[data-ag-nav-dock-indicator="1"]');
+    assert.ok(indicator && indicator.style.display === 'block', '应显示落槽光条指示');
+
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 830, clientY: 717 });
+    assert.equal(toggleEl.style.transform, '', '松手后应清理邻居让位位移');
+    assert.equal(indicator.style.display, 'none', '松手后应隐藏落槽光条');
+    assert.ok(trigger.__agSuppressClickUntil > Date.now(), '拖拽结束后应抑制误触 click');
+    assert.equal(env.win.localStorage.getItem('agentDockOrderV1'), JSON.stringify(['toggle', 'nav', 'hud']));
+    assert.ok(dockSyncEvents.length >= 1, '顺序变更应派发 agent-dock:sync 事件');
+    assert.deepEqual(dockSyncEvents[dockSyncEvents.length - 1].order, ['toggle', 'nav', 'hud']);
+    assert.deepEqual(
+      rightGroup.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['toggle', 'nav', 'hud', 'send']
+    );
+
+    // 更新换位后的几何位置
+    navRect = { left: 770, top: 700, right: 830, bottom: 727, width: 60, height: 27 };
+    toggleEl.getBoundingClientRect = () => ({ left: 694, top: 700, right: 764, bottom: 727, width: 70, height: 27 });
+
+    // 3) 纵向位移 |dy| > 26px 立即拉脱为 position: fixed 自由悬浮，1:1 跟手无缩放
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 800, clientY: 713 });
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 800, clientY: 673 });
+    assert.equal(trigger.parentElement, env.body, '纵向拉脱后应挂到 document.body');
+    assert.equal(trigger.style.position, 'fixed');
+    assert.equal(trigger.getAttribute('data-ag-nav-floating'), '1');
+    assert.equal(env.win.localStorage.getItem('agentFinderDocked'), '0');
+    assert.equal(trigger.style.transition, 'none');
+    assert.equal(trigger.style.transform, 'translate3d(0.0px, -40.0px, 0)', '拉脱瞬间应保持 1:1 零跳变');
+
+    // 继续拖到视口顶部右侧附近并松手
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 1230, clientY: 37 });
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 1230, clientY: 37 });
+    assert.equal(trigger.style.left, '1200px');
+    assert.equal(trigger.style.top, '24px');
+    assert.equal(trigger.style.transform, '');
+    assert.deepEqual(JSON.parse(env.win.localStorage.getItem('agentFinderPos')), { left: 1200, top: 24 });
+
+    // 4) 右键菜单视口防裁切：顶部悬浮向下展开 + 水平钳位
+    navRect = { left: 1200, top: 24, right: 1260, bottom: 51, width: 60, height: 27 };
+    trigger.dispatchEvent({ type: 'contextmenu' });
+    const menuHost = env.body.querySelector('[data-ag-nav-menu="1"]');
+    const menuRoot = menuHost.shadowRoot.querySelector('.af-menu');
+    assert.equal(menuRoot.getAttribute('data-menu-placement'), 'bottom', '顶部附近应自动向下展开');
+    assert.equal(menuRoot.style.bottom, 'auto');
+    assert.equal(menuRoot.style.top, '59px');
+    assert.ok(parseInt(menuRoot.style.left, 10) <= 1280 - 248 - 12, '菜单右侧不得越出视口');
+    ctrl.closeTriggerMenu();
+
+    // 5) 窗口 resize 自动钳位防跑出视口
+    env.win.innerWidth = 600;
+    env.win.innerHeight = 400;
+    env.win.dispatchEvent({ type: 'resize' });
+    assert.ok(parseInt(trigger.style.left, 10) <= 600 - 60 - 8, 'resize 后水平坐标应自动钳位');
+    env.win.innerWidth = 1280;
+    env.win.innerHeight = 800;
+
+    // 6) 悬浮态拖回底栏感应区：全程 1:1 无 0.32 拉扯，松手磁吸归位并写入最新顺序
+    navRect = { left: 300, top: 120, right: 360, bottom: 147, width: 60, height: 27 };
+    trigger.style.left = '300px';
+    trigger.style.top = '120px';
+    dockSyncEvents.length = 0;
+
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: 330, clientY: 133 });
+    // 移到 hud 右侧（dragCenterX = 330 + 600 = 930, dragCenterY = 133 + 580 = 713）
+    env.win.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 930, clientY: 713 });
+    assert.equal(indicator.style.display, 'block', '进入底栏感应区应显示落槽光条');
+    assert.ok(hudEl.style.transform.includes('translate3d('), '拖回感应区应触发邻居让位预览');
+    assert.equal(
+      trigger.style.transform,
+      'translate3d(600.0px, 580.0px, 0)',
+      '拖回底栏感应区必须 1:1 贴合光标，严禁 0.32 磁吸坐标拉扯'
+    );
+
+    env.win.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 930, clientY: 713 });
+    assert.equal(trigger.parentElement, rightGroup, '松手应瞬间归位到底栏容器');
+    assert.equal(trigger.getAttribute('data-ag-nav-floating'), null);
+    assert.equal(env.win.localStorage.getItem('agentFinderDocked'), '1');
+    assert.equal(env.win.localStorage.getItem('agentDockOrderV1'), JSON.stringify(['toggle', 'hud', 'nav']));
+    assert.ok(dockSyncEvents.length >= 1);
+    assert.deepEqual(
+      rightGroup.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['toggle', 'hud', 'nav', 'send']
+    );
+
+    ctrl.cleanup();
+    assert.equal(env.body.querySelector('[data-ag-nav-dock-indicator="1"]'), null, 'cleanup 应移除落槽指示条');
+    assert.deepEqual(env.getListenerCounts(), { doc: 0, win: 1 }, '除测试自身监听外，controller 监听应全部释放');
+  });
+});
+
+test('跨插件底栏协同与 agent-mark 隐藏原文兼容：agZhDockOrder 回退、agent-dock:sync 与 storage 同步', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-dock-sync-mark' });
+  const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+  const footer = env.doc.createElement('div');
+  footer.className = 'agy-composer-footer';
+  footer.getBoundingClientRect = () => ({ left: 640, top: 696, right: 1020, bottom: 734, width: 380, height: 38 });
+  const leftGroup = env.doc.createElement('div');
+  const rightGroup = env.doc.createElement('div');
+
+  const toggleEl = env.doc.createElement('div');
+  toggleEl.setAttribute('data-agent-dock-id', 'toggle');
+  const hudEl = env.doc.createElement('div');
+  hudEl.setAttribute('data-agent-dock-id', 'hud');
+  const sendBtn = env.doc.createElement('button');
+  rightGroup.appendChild(toggleEl);
+  rightGroup.appendChild(hudEl);
+  rightGroup.appendChild(sendBtn);
+  footer.appendChild(leftGroup);
+  footer.appendChild(rightGroup);
+  env.body.appendChild(footer);
+
+  // 首次无 agentDockOrderV1 时回退读取旧键 agZhDockOrder
+  env.win.localStorage.setItem('agZhDockOrder', JSON.stringify(['hud', 'nav', 'toggle']));
+
+  // 构造带 [data-agent-mark-raw-hidden="1"] 的批注消息，验证文本提取与高亮跳过
+  const markText = 'agent-mark 独立批注隐藏原文 https://example.com/agent-mark-only';
+  const markMsg = env.doc.createElement('div');
+  markMsg.setAttribute('data-testid', 'user-message-content');
+  Object.defineProperty(markMsg, 'innerText', { get: () => '', configurable: true });
+  const markRaw = env.doc.createElement('div');
+  markRaw.setAttribute('data-agent-mark-raw-hidden', '1');
+  markRaw.textContent = markText;
+  const markAnchor = env.doc.createElement('a');
+  markAnchor.setAttribute('href', 'https://example.com/agent-mark-only');
+  let markAnchorRectCalls = 0;
+  markAnchor.getBoundingClientRect = () => {
+    markAnchorRectCalls += 1;
+    return { left: 10, top: 10, right: 110, bottom: 30, width: 100, height: 20 };
+  };
+  markRaw.appendChild(markAnchor);
+  markMsg.appendChild(markRaw);
+  convView.appendChild(markMsg);
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-dock-sync-mark',
+    });
+    t.after(() => {
+      ctrl.cleanup();
+    });
+
+    ctrl.start();
+    assert.deepEqual(
+      rightGroup.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['hud', 'nav', 'toggle', 'send'],
+      '首次无 agentDockOrderV1 时应回退读取 agZhDockOrder'
+    );
+
+    // 外部插件派发 agent-dock:sync，立即同步底栏顺序
+    env.win.dispatchEvent({
+      type: 'agent-dock:sync',
+      detail: { order: ['toggle', 'hud', 'nav'], source: 'agy-plus' },
+    });
+    assert.deepEqual(
+      rightGroup.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['toggle', 'hud', 'nav', 'send'],
+      '监听 agent-dock:sync 应立即重排同容器兄弟微件'
+    );
+
+    // 跨标签 storage 事件同步停靠态与悬浮坐标
+    const trigger = env.body.querySelector('[data-ag-nav-trigger="1"]');
+    env.win.dispatchEvent({ type: 'storage', key: 'agentFinderPos', newValue: JSON.stringify({ left: 180, top: 96 }) });
+    env.win.dispatchEvent({ type: 'storage', key: 'agentFinderDocked', newValue: '0' });
+    assert.equal(trigger.parentElement, env.body, 'storage 同步 agentFinderDocked=0 应切至悬浮态');
+    assert.equal(trigger.style.left, '180px');
+    assert.equal(trigger.style.top, '96px');
+
+    env.win.dispatchEvent({ type: 'storage', key: 'agentFinderDocked', newValue: '1' });
+    assert.equal(trigger.parentElement, rightGroup, 'storage 同步 agentFinderDocked=1 应归位到底栏');
+
+    // 验证 [data-agent-mark-raw-hidden="1"] 文本能被检索收录且定位跳过隐藏 <a>
+    const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+    const input = modalHost.shadowRoot.querySelector('.nav-search-input');
+    ctrl.openSearch('current');
+    input.value = 'agent-mark-only';
+    input.dispatchEvent({ type: 'input', target: input });
+    const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+    assert.equal(cards.length, 1, '应从 [data-agent-mark-raw-hidden="1"] 提取出原文供检索');
+    cards[0].querySelectorAll('.nav-act-btn')[0].click();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(markAnchorRectCalls, 0, '高亮定位必须跳过 [data-agent-mark-raw-hidden="1"] 内隐藏链接');
+  });
+});
+
+test('单原生子容器底栏幂等稳定（0 次迁移）与边界行为：独活微拖、普通点击保护兄弟样式、pointercancel 回滚、legacy storage 兜底', async (t) => {
+  // 1) 单原生子容器底栏：反复触发 MutationObserver / 定时刷新时按钮 0 次迁移
+  const env1 = createNavigatorMiniDom({ convId: 'conv-single-child-footer' });
+  const footer1 = env1.doc.createElement('div');
+  footer1.className = 'agy-composer-footer';
+  footer1.getBoundingClientRect = () => ({ left: 640, top: 696, right: 1020, bottom: 734, width: 380, height: 38 });
+  const onlyNativeGroup = env1.doc.createElement('div');
+  onlyNativeGroup.getBoundingClientRect = () => ({ left: 880, top: 700, right: 1010, bottom: 728, width: 130, height: 28 });
+  const sendBtn1 = env1.doc.createElement('button');
+  onlyNativeGroup.appendChild(sendBtn1);
+  footer1.appendChild(onlyNativeGroup);
+  // 额外放入其他插件标记节点，确认判定原生子容器数量时全部排除
+  const extraHud = env1.doc.createElement('div');
+  extraHud.setAttribute('data-ag-hud-host', '1');
+  footer1.appendChild(extraHud);
+  env1.body.appendChild(footer1);
+
+  await withNavigatorGlobals(env1, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-single-child-footer',
+    });
+    t.after(() => ctrl.cleanup());
+
+    ctrl.start();
+    const trigger = env1.body.querySelector('[data-ag-nav-trigger="1"]');
+    assert.ok(trigger, '单原生子容器底栏应成功挂载检索按钮');
+    assert.equal(trigger.parentElement, footer1, '单原生子容器底栏应挂载在 footer 自身');
+
+    let migrations = 0;
+    const origFooterInsertBefore = footer1.insertBefore.bind(footer1);
+    footer1.insertBefore = (node, ref) => {
+      if (node === trigger) migrations += 1;
+      return origFooterInsertBefore(node, ref);
+    };
+    const origGroupInsertBefore = onlyNativeGroup.insertBefore.bind(onlyNativeGroup);
+    onlyNativeGroup.insertBefore = (node, ref) => {
+      if (node === trigger) migrations += 1;
+      return origGroupInsertBefore(node, ref);
+    };
+
+    for (let i = 0; i < 4; i += 1) {
+      ctrl.onDomMutations([{ type: 'childList', target: footer1 }]);
+      await new Promise((r) => setTimeout(r, 170));
+      ctrl.syncLayout();
+    }
+    assert.equal(migrations, 0, '单原生子容器底栏反复刷新后按钮迁移次数必须为 0');
+    assert.equal(trigger.parentElement, footer1, '按钮应始终稳定停留在 footer 内');
+  });
+
+  // 2) 独活微拖不覆盖跨插件排序
+  const env2 = createNavigatorMiniDom({ convId: 'conv-solo-drag' });
+  const footer2 = env2.doc.createElement('div');
+  footer2.className = 'agy-composer-footer';
+  footer2.getBoundingClientRect = () => ({ left: 640, top: 696, right: 1020, bottom: 734, width: 380, height: 38 });
+  const left2 = env2.doc.createElement('div');
+  const right2 = env2.doc.createElement('div');
+  right2.getBoundingClientRect = () => ({ left: 860, top: 700, right: 1010, bottom: 728, width: 150, height: 28 });
+  const send2 = env2.doc.createElement('button');
+  send2.getBoundingClientRect = () => ({ left: 930, top: 700, right: 990, bottom: 727, width: 60, height: 27 });
+  right2.appendChild(send2);
+  footer2.appendChild(left2);
+  footer2.appendChild(right2);
+  env2.body.appendChild(footer2);
+
+  const savedCrossOrder = JSON.stringify(['toggle', 'nav', 'hud']);
+  env2.win.localStorage.setItem('agentDockOrderV1', savedCrossOrder);
+  const soloSyncEvents = [];
+  env2.win.addEventListener('agent-dock:sync', (e) => soloSyncEvents.push(e?.detail));
+
+  await withNavigatorGlobals(env2, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-solo-drag',
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+    const trigger = env2.body.querySelector('[data-ag-nav-trigger="1"]');
+    trigger.getBoundingClientRect = () => ({ left: 864, top: 700, right: 924, bottom: 727, width: 60, height: 27 });
+
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 10, clientX: 890, clientY: 713 });
+    env2.win.dispatchEvent({ type: 'pointermove', pointerId: 10, clientX: 898, clientY: 713 });
+    env2.win.dispatchEvent({ type: 'pointerup', pointerId: 10, clientX: 898, clientY: 713 });
+
+    assert.equal(
+      env2.win.localStorage.getItem('agentDockOrderV1'),
+      savedCrossOrder,
+      '其他插件未加载时，水平微拖不得覆盖已保存的跨插件排序'
+    );
+    assert.equal(soloSyncEvents.length, 0, '独活微拖未改变排序时不得派发 agent-dock:sync');
+  });
+
+  // 3) 普通点击不误清兄弟样式 + pointercancel 完整回滚 + storage 兜底响应 agZhDockOrder
+  const env3 = createNavigatorMiniDom({ convId: 'conv-edge-guards' });
+  const footer3 = env3.doc.createElement('div');
+  footer3.className = 'agy-composer-footer';
+  footer3.getBoundingClientRect = () => ({ left: 640, top: 696, right: 1020, bottom: 734, width: 380, height: 38 });
+  const left3 = env3.doc.createElement('div');
+  const right3 = env3.doc.createElement('div');
+  right3.getBoundingClientRect = () => ({ left: 680, top: 700, right: 1010, bottom: 728, width: 330, height: 28 });
+
+  const toggle3 = env3.doc.createElement('div');
+  toggle3.setAttribute('data-agent-dock-id', 'toggle');
+  toggle3.style.transform = 'translateY(-1px)';
+  toggle3.style.transition = 'opacity 0.2s ease';
+  toggle3.getBoundingClientRect = () => ({ left: 760, top: 700, right: 830, bottom: 727, width: 70, height: 27 });
+
+  const hud3 = env3.doc.createElement('div');
+  hud3.setAttribute('data-agent-dock-id', 'hud');
+  hud3.getBoundingClientRect = () => ({ left: 836, top: 700, right: 916, bottom: 727, width: 80, height: 27 });
+
+  const send3 = env3.doc.createElement('button');
+  send3.getBoundingClientRect = () => ({ left: 930, top: 700, right: 990, bottom: 727, width: 60, height: 27 });
+  right3.appendChild(toggle3);
+  right3.appendChild(hud3);
+  right3.appendChild(send3);
+  footer3.appendChild(left3);
+  footer3.appendChild(right3);
+  env3.body.appendChild(footer3);
+
+  await withNavigatorGlobals(env3, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-edge-guards',
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+
+    const trigger = env3.body.querySelector('[data-ag-nav-trigger="1"]');
+    trigger.getBoundingClientRect = () => ({ left: 694, top: 700, right: 754, bottom: 727, width: 60, height: 27 });
+
+    // 普通点击（未移动）不得清空兄弟微件原有 inline transform/transition
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 20, clientX: 720, clientY: 713 });
+    env3.win.dispatchEvent({ type: 'pointerup', pointerId: 20, clientX: 720, clientY: 713 });
+    assert.equal(toggle3.style.transform, 'translateY(-1px)', '普通点击不得清空兄弟原有 transform');
+    assert.equal(toggle3.style.transition, 'opacity 0.2s ease', '普通点击不得清空兄弟原有 transition');
+
+    // 拉脱后触发 pointercancel：必须完整回滚停靠态、DOM 归位、localStorage 与兄弟样式
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 21, clientX: 720, clientY: 713 });
+    env3.win.dispatchEvent({ type: 'pointermove', pointerId: 21, clientX: 720, clientY: 650 });
+    assert.equal(trigger.parentElement, env3.body, '拉脱中应临时挂至 body');
+    env3.win.dispatchEvent({ type: 'pointercancel', pointerId: 21, clientX: 720, clientY: 650 });
+    assert.equal(trigger.parentElement, right3, 'pointercancel 应完整回滚至拖拽前底栏容器');
+    assert.equal(trigger.getAttribute('data-ag-nav-floating'), null, 'pointercancel 应移除悬浮属性');
+    assert.equal(env3.win.localStorage.getItem('agentFinderDocked'), null, 'pointercancel 应恢复拖拽前 agentFinderDocked');
+    assert.equal(env3.win.localStorage.getItem('agentFinderPos'), null, 'pointercancel 不得残留悬浮坐标');
+    assert.equal(toggle3.style.transform, 'translateY(-1px)', 'pointercancel 应恢复兄弟原有 transform');
+    assert.equal(toggle3.style.transition, 'opacity 0.2s ease', 'pointercancel 应恢复兄弟原有 transition');
+
+    // 悬浮态拖动进入感应区后触发 pointercancel：回滚到拖拽前悬浮坐标
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 22, clientX: 720, clientY: 713 });
+    env3.win.dispatchEvent({ type: 'pointermove', pointerId: 22, clientX: 300, clientY: 160 });
+    env3.win.dispatchEvent({ type: 'pointerup', pointerId: 22, clientX: 300, clientY: 160 });
+    const savedBeforeCancel = env3.win.localStorage.getItem('agentFinderPos');
+    const prevLeft = trigger.style.left;
+    const prevTop = trigger.style.top;
+    trigger.getBoundingClientRect = () => ({
+      left: parseInt(prevLeft, 10),
+      top: parseInt(prevTop, 10),
+      right: parseInt(prevLeft, 10) + 60,
+      bottom: parseInt(prevTop, 10) + 27,
+      width: 60,
+      height: 27,
+    });
+    trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 23, clientX: 300, clientY: 160 });
+    env3.win.dispatchEvent({ type: 'pointermove', pointerId: 23, clientX: 800, clientY: 713 });
+    env3.win.dispatchEvent({ type: 'pointercancel', pointerId: 23, clientX: 800, clientY: 713 });
+    assert.equal(trigger.parentElement, env3.body, '悬浮态 pointercancel 应保持悬浮态');
+    assert.equal(trigger.style.left, prevLeft, '悬浮态 pointercancel 应恢复原 left');
+    assert.equal(trigger.style.top, prevTop, '悬浮态 pointercancel 应恢复原 top');
+    assert.equal(env3.win.localStorage.getItem('agentFinderPos'), savedBeforeCancel, '悬浮态 pointercancel 不得改写已保存坐标');
+    assert.equal(toggle3.style.transform, 'translateY(-1px)', '悬浮态 pointercancel 应恢复兄弟原有 transform');
+
+    // 恢复停靠态测试 storage 兜底响应 agZhDockOrder（仅当 agentDockOrderV1 === null 时生效）
+    env3.win.dispatchEvent({ type: 'storage', key: 'agentFinderDocked', newValue: '1' });
+    assert.equal(env3.win.localStorage.getItem('agentDockOrderV1'), null);
+    env3.win.dispatchEvent({
+      type: 'storage',
+      key: 'agZhDockOrder',
+      newValue: JSON.stringify(['hud', 'toggle', 'nav']),
+    });
+    assert.deepEqual(
+      right3.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['hud', 'toggle', 'nav', 'send'],
+      'agentDockOrderV1 为 null 时，storage 应兜底响应 agZhDockOrder'
+    );
+
+    // 当 agentDockOrderV1 已存在时，agZhDockOrder 不得覆盖新键排序
+    env3.win.localStorage.setItem('agentDockOrderV1', JSON.stringify(['nav', 'hud', 'toggle']));
+    env3.win.dispatchEvent({
+      type: 'storage',
+      key: 'agentDockOrderV1',
+      newValue: JSON.stringify(['nav', 'hud', 'toggle']),
+    });
+    env3.win.dispatchEvent({
+      type: 'storage',
+      key: 'agZhDockOrder',
+      newValue: JSON.stringify(['toggle', 'hud', 'nav']),
+    });
+    assert.deepEqual(
+      right3.children.map((c) => c.getAttribute('data-agent-dock-id') || 'send'),
+      ['nav', 'hud', 'toggle', 'send'],
+      'agentDockOrderV1 已存在时，agZhDockOrder 不得覆盖主排序'
+    );
+  });
+});

@@ -39,8 +39,8 @@ node mac/bin/agent-finder.js --status
 
 After installation succeeds, share these four commands with the user and briefly mention:
 - On cold launch via the original icon, Antigravity automatically restarts once within 3–10 seconds so the daemon can attach over `127.0.0.1` CDP while preserving Google's code signature.
-- Right-click the bottom `Find` button (or open search with `Cmd+Shift+K`) to change Theme, Language (`Auto / 中文 / EN`), Side Timeline visibility, and custom Shortcut.
-- Coexists seamlessly with `AGY Plus` (`sptang2027/agy-plus`).
+- Right-click the `Find` button (or open search with `Cmd+Shift+K`) to change Theme, Language (`Auto / 中文 / EN`), Side Timeline visibility, and custom Shortcut; drag it with zero-damping 1:1 tracking to reorder in the dock, detach vertically to float anywhere on screen, or drag back to snap into the dock.
+- Coexists seamlessly with `agent-mark` (`window.__agentMarkBridge`) and `AGY Plus` (`sptang2027/agy-plus`) via the shared `agentDockOrderV1` / `agent-dock:sync` dock protocol.
 
 ```text
 Status:    node mac/bin/agent-finder.js --status

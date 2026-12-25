@@ -63,12 +63,29 @@
     return VALID_THEMES.has(raw) ? raw : 'mix';
   }
 
+  function getAnnotatorBridge() {
+    try {
+      return window.__agentMarkBridge || window.__agAnnotatorBridge || null;
+    } catch {
+      return null;
+    }
+  }
+
+  function notifyExternalDockBridges() {
+    try {
+      const primary = window.__agentMarkBridge;
+      const legacy = window.__agAnnotatorBridge;
+      primary?.notifyDockChange?.();
+      if (legacy && legacy !== primary) {
+        legacy.notifyDockChange?.();
+      }
+    } catch {}
+  }
+
   function resolveEffectiveLang(mode) {
     if (mode === 'zh' || mode === 'en') return mode;
-    try {
-      const bridgeLang = window.__agAnnotatorBridge?.getLang?.();
-      if (bridgeLang === 'zh' || bridgeLang === 'en') return bridgeLang;
-    } catch {}
+    const sharedLang = loadPref('agZhLang');
+    if (sharedLang === 'zh' || sharedLang === 'en') return sharedLang;
     try {
       const navLang = String(window.navigator?.language || '').toLowerCase();
       return navLang.startsWith('zh') ? 'zh' : 'en';
@@ -80,10 +97,6 @@
   function resolveInitialTheme() {
     const stored = loadPref(STORAGE_KEYS.uiTheme);
     if (stored && VALID_THEMES.has(stored)) return stored;
-    try {
-      const bridgeTheme = window.__agAnnotatorBridge?.getUiTheme?.();
-      if (VALID_THEMES.has(bridgeTheme)) return bridgeTheme;
-    } catch {}
     return 'mix';
   }
 
@@ -203,6 +216,8 @@
     } else if (e.key === STORAGE_KEYS.railVisible) {
       const next = e.newValue !== '0';
       if (next !== railVisible) setRailVisible(next, false);
+    } else if (e.key === 'agZhLang' && langMode === 'auto') {
+      controller?.setLang?.(resolveEffectiveLang('auto'));
     }
   }
 
@@ -218,14 +233,12 @@
         getRailVisible: () => railVisible,
         setRailVisible: (visible) => setRailVisible(visible, true),
         isEnabled: enabled,
-        isAnnotatorPanelOpen: () => Boolean(window.__agAnnotatorBridge?.isPanelOpen?.()),
-        canAnnotate: () => typeof window.__agAnnotatorBridge?.addExternalNote === 'function',
-        addToAnnotator: (payload) => Boolean(window.__agAnnotatorBridge?.addExternalNote?.(payload)),
+        isAnnotatorPanelOpen: () => Boolean(getAnnotatorBridge()?.isPanelOpen?.()),
+        canAnnotate: () => typeof getAnnotatorBridge()?.addExternalNote === 'function',
+        addToAnnotator: (payload) => Boolean(getAnnotatorBridge()?.addExternalNote?.(payload)),
         getConversationId: () => resolveConversationId() || '__default__',
         onTriggerChange: () => {
-          try {
-            window.__agAnnotatorBridge?.notifyDockChange?.();
-          } catch {}
+          notifyExternalDockBridges();
         },
       });
       controller.start();
@@ -300,9 +313,7 @@
       window.removeEventListener?.('DOMContentLoaded', start);
       window.removeEventListener?.('storage', onStorageSync);
       controller?.cleanup?.();
-      try {
-        window.__agAnnotatorBridge?.notifyDockChange?.();
-      } catch {}
+      notifyExternalDockBridges();
     } catch {}
     controller = null;
     delete window.__agentFinderInstalled;

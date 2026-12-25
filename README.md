@@ -10,7 +10,7 @@
     <a href="#install">Install</a> ·
     <a href="#architecture--roadmap">Architecture &amp; Roadmap</a> ·
     <a href="#privacy">Privacy</a> ·
-    <a href="#works-great-with-agy-plus">AGY Plus</a>
+    <a href="#works-great-with-agy-plus--agent-mark">AGY Plus &amp; agent-mark</a>
   </p>
 </div>
 
@@ -66,7 +66,7 @@ Long coding-agent threads get unwieldy fast. Important decisions, links, and scr
 | **Edge-Reveal Fisheye Timeline** | Losing track of earlier prompts in long sessions | Minimal ticks on the right edge with macOS Dock-style fisheye magnification, hover preview, right-click/long-press starring, and jump-to-bottom |
 | **Full-Text &amp; Pre-Compact Search** | `/compact` hides earlier turns from the DOM | Instant multi-word AND search across the current chat **including pre-compact messages** read locally from SQLite, with keyword highlight &amp; auto-scroll |
 | **Cross-Conversation Project Search** | Remembering which thread discussed a URL, file, or error | One tab searches past conversations belonging to the **same Git repo / workspace**; filter by `All`, `My Prompts`, `URLs`, `Media & Files`, or `Starred` |
-| **Standalone Settings &amp; Themes** | Works completely on its own with no companion plugin required | Right-click the `Find` pill (or use the modal footer) to switch **3 retro-futuristic themes (Apollo / Mint Editorial / Sky Rack)**, default **Retro Mix**, or original **Liquid Glass**, plus language (`Auto / 中文 / EN`), side timeline toggle, and custom shortcut (default `⌘⇧K`) |
+| **Standalone Settings, Themes &amp; Free Drag** | Works completely on its own with no companion plugin required | Right-click the `Find` pill (or use the modal footer) to switch **3 retro-futuristic themes (Apollo / Mint Editorial / Sky Rack)**, default **Retro Mix**, or original **Liquid Glass**, plus language (`Auto / 中文 / EN`), side timeline toggle, and custom shortcut (default `⌘⇧K`). Drag the `Find` pill with zero-damping 1:1 tracking to reorder in the composer dock, pull vertically to float anywhere on screen, or drag back to snap into the dock |
 | **Zero-Patch &amp; Coexistence** | Patching `app.asar` breaks macOS code signatures | Never modifies `/Applications/Antigravity.app`; coordinates cold-start relaunch via a shared lock file so it runs cleanly alongside **AGY Plus** |
 
 ---
@@ -143,14 +143,14 @@ macOS forces a 3-way trade-off between (1) keeping the original Google code sign
 
 ---
 
-## Works Great with AGY Plus
+## Works Great with AGY Plus &amp; agent-mark
 
-If you also use [AGY Plus](https://github.com/sptang2027/agy-plus) (Chinese/English UI toggle, quota &amp; context dual-ring HUD, and inline paragraph annotator):
+If you also use [agent-mark](https://github.com/sptang2027/agent-mark) (standalone inline &amp; voice annotator) or [AGY Plus](https://github.com/sptang2027/agy-plus) (Chinese/English UI toggle &amp; quota dual-ring HUD):
 
-- **Shared relaunch lock**: Both daemons coordinate via `antigravity-cdp-relaunch-desktop.lock` so Antigravity is never restarted twice.
-- **Seamless dock drag-reorder**: The bottom-right `Find` pill automatically integrates with AGY Plus's `中 / EN` toggle and quota dual-ring HUD for smooth 3-widget horizontal drag-reordering and magnetic snapping.
+- **Shared relaunch lock**: Daemons coordinate via `antigravity-cdp-relaunch-desktop.lock` so Antigravity is never restarted twice.
+- **Zero-damping self-drag &amp; shared dock protocol**: The `Find` pill carries its own zero-damping drag state machine (works standalone: drag horizontally to reorder in the dock, pull vertically to float anywhere on screen, or drag back to snap into place). It exposes `data-agent-dock-id="nav"` / `data-agent-self-drag="1"` and syncs sibling widget ordering via `localStorage['agentDockOrderV1']` and `agent-dock:sync`.
 - **Zero global collisions**: `agent-finder` runs under `window.__agentFinder*` and marks its UI with `data-agent-finder-ui="1"` and `data-ag-zh-ui="1"`.
-- **Optional annotation bridge**: When AGY Plus is active, search cards automatically reveal **Annotate** / **Add Note** via `window.__agAnnotatorBridge`. Without AGY Plus, those controls stay cleanly hidden.
+- **Automatic annotation bridge**: Automatically links to **agent-mark** via `window.__agentMarkBridge` (with fallback to legacy `window.__agAnnotatorBridge`) so search cards reveal **Annotate** / **Add Note**, and skips hidden raw annotation nodes (`[data-agent-mark-raw-hidden="1"]` / `[data-ag-annot-raw-hidden="1"]`) cleanly. Without an annotation plugin, those controls stay hidden.
 - **Preserved stars &amp; shortcuts**: Existing `agNavStarsV1` and `agNavShortcutV1` localStorage keys carry over seamlessly.
 
 ---

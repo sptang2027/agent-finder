@@ -29,6 +29,24 @@ export function createDesktopNavigatorController({
   const FLASH_ATTR = 'data-ag-nav-flash';
   const HL_LAYER_ATTR = 'data-ag-nav-hl-layer';
   const TRIGGER_ATTR = 'data-ag-nav-trigger';
+  const DOCK_ID_ATTR = 'data-agent-dock-id';
+  const SELF_DRAG_ATTR = 'data-agent-self-drag';
+  const FLOATING_ATTR = 'data-ag-nav-floating';
+  const DOCK_ID_SELF = 'nav';
+  const RAW_HIDDEN_SELECTOR = '[data-agent-mark-raw-hidden="1"], [data-ag-annot-raw-hidden="1"]';
+  const UI_IGNORE_SELECTOR = '[data-ag-zh-ui="1"], [data-agent-mark-ui="1"]';
+  const DOCKED_STORAGE_KEY = 'agentFinderDocked';
+  const POS_STORAGE_KEY = 'agentFinderPos';
+  const DOCK_ORDER_STORAGE_KEY = 'agentDockOrderV1';
+  const LEGACY_DOCK_ORDER_KEY = 'agZhDockOrder';
+  const DOCK_SYNC_EVENT = 'agent-dock:sync';
+  const DEFAULT_DOCK_ORDER = ['nav', 'toggle', 'hud'];
+  const DRAG_DEADZONE_PX = 4;
+  const DETACH_VERT_THRESHOLD_PX = 26;
+  const SNAP_VERT_THRESHOLD_PX = 34;
+  const SNAP_HORIZ_MARGIN_PX = 48;
+  const VIEWPORT_PAD_PX = 8;
+  const SPRING_SHIFT_TRANSITION = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
   const DARK_ROOT_ATTR = 'data-ag-nav-dark';
   const THEME_ROOT_ATTR = 'data-ag-nav-theme';
   const KEYWORD_HL_NAME = 'ag-nav-keyword';
@@ -151,6 +169,15 @@ export function createDesktopNavigatorController({
   let triggerBtn = null;
   let triggerLabelEl = null;
   let triggerFooter = null;
+  let triggerDocked = true;
+  let isTriggerCurrentlyDocked = false;
+  let floatingPos = null;
+  let dockOrder = [...DEFAULT_DOCK_ORDER];
+  let dockSlotIndicator = null;
+  let triggerDragging = false;
+  let triggerDragCleanup = null;
+  let triggerStorageHandler = null;
+  let triggerDockSyncHandler = null;
   let hlLayerEl = null;
 
   let modalHost = null;
@@ -460,7 +487,7 @@ export function createDesktopNavigatorController({
 
   function readElementText(el) {
     if (!el) return '';
-    const hiddenRaw = el.querySelector?.('[data-ag-annot-raw-hidden="1"]');
+    const hiddenRaw = el.querySelector?.(RAW_HIDDEN_SELECTOR);
     if (hiddenRaw) {
       const rawText = String(hiddenRaw.textContent || '').replace(/\s+/g, ' ').trim();
       if (rawText) return rawText;
@@ -1050,8 +1077,8 @@ export function createDesktopNavigatorController({
         let fullText = '';
         let node;
         while ((node = walker.nextNode())) {
-          if (node.parentElement?.closest?.('[data-ag-zh-ui="1"]')) continue;
-          if (node.parentElement?.closest?.('[data-ag-annot-raw-hidden="1"]')) continue;
+          if (node.parentElement?.closest?.(UI_IGNORE_SELECTOR)) continue;
+          if (node.parentElement?.closest?.(RAW_HIDDEN_SELECTOR)) continue;
           const text = String(node.nodeValue ?? '');
           if (!text) continue;
           const start = fullText.length;
@@ -1139,7 +1166,7 @@ export function createDesktopNavigatorController({
       targets.push(node);
     };
     const shouldSkip = (node, rootObj) => {
-      if (!node || node.closest?.('[data-ag-zh-ui="1"]') || node.closest?.('[data-ag-annot-raw-hidden="1"]')) {
+      if (!node || node.closest?.(UI_IGNORE_SELECTOR) || node.closest?.(RAW_HIDDEN_SELECTOR)) {
         return true;
       }
       if (rootObj.isParentScope && (el.contains?.(node) || isInsideOtherMessage(node, el, rootObj.root))) {
@@ -1202,7 +1229,7 @@ export function createDesktopNavigatorController({
         const anchors = el.querySelectorAll('a[href]') || [];
         for (const a of anchors) {
           if (targets.length >= MAX_TARGETS) break;
-          if (a.closest?.('[data-ag-zh-ui="1"]') || a.closest?.('[data-ag-annot-raw-hidden="1"]')) continue;
+          if (a.closest?.(UI_IGNORE_SELECTOR) || a.closest?.(RAW_HIDDEN_SELECTOR)) continue;
           addTarget(a);
         }
       } catch {}
@@ -3443,7 +3470,29 @@ export function createDesktopNavigatorController({
         flex-shrink: 0;
         cursor: pointer;
         white-space: nowrap;
+        user-select: none;
+        touch-action: none;
         transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+      }
+      [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        position: fixed;
+        margin: 0;
+        z-index: 2147483640;
+        box-shadow: 0 8px 22px -4px rgba(15, 23, 42, 0.22), 0 2px 0 rgba(184, 115, 59, 0.34);
+      }
+      html[${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        width: 30px;
+        height: 30px;
+        border: 1px solid rgba(148, 163, 184, 0.38);
+        background: rgba(255, 255, 255, 0.86);
+        backdrop-filter: blur(14px) saturate(160%);
+        -webkit-backdrop-filter: blur(14px) saturate(160%);
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.16);
+      }
+      html[${DARK_ROOT_ATTR}="1"][${THEME_ROOT_ATTR}="glass"] [${TRIGGER_ATTR}="1"][${FLOATING_ATTR}="1"] {
+        border: 1px solid rgba(203, 213, 225, 0.28);
+        background: rgba(24, 30, 38, 0.84);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.44);
       }
       [${TRIGGER_ATTR}="1"]:hover {
         border-color: #DD4F22;
@@ -3591,13 +3640,919 @@ export function createDesktopNavigatorController({
     }, EDGE_HIDE_DELAY_MS);
   }
 
+  function loadTriggerPref(key) {
+    try {
+      return window.localStorage?.getItem?.(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  function saveTriggerPref(key, value) {
+    try {
+      window.localStorage?.setItem?.(key, String(value));
+    } catch {}
+  }
+
+  function restoreTriggerPref(key, prevValue) {
+    try {
+      if (prevValue === null || prevValue === undefined) {
+        window.localStorage?.removeItem?.(key);
+      } else {
+        window.localStorage?.setItem?.(key, String(prevValue));
+      }
+    } catch {}
+  }
+
+  function normalizeDockOrder(raw) {
+    let arr = raw;
+    if (typeof raw === 'string') {
+      try {
+        arr = JSON.parse(raw);
+      } catch {
+        arr = null;
+      }
+    }
+    const out = [];
+    if (Array.isArray(arr)) {
+      for (const item of arr) {
+        const id = typeof item === 'string' ? item.trim() : '';
+        if (id && id.length <= 64 && !out.includes(id)) {
+          out.push(id);
+        }
+      }
+    }
+    for (const def of DEFAULT_DOCK_ORDER) {
+      if (!out.includes(def)) out.push(def);
+    }
+    return out;
+  }
+
+  function loadInitialDockOrder() {
+    const primary = loadTriggerPref(DOCK_ORDER_STORAGE_KEY);
+    if (primary !== null && primary !== '') {
+      return normalizeDockOrder(primary);
+    }
+    const legacy = loadTriggerPref(LEGACY_DOCK_ORDER_KEY);
+    if (legacy !== null && legacy !== '') {
+      return normalizeDockOrder(legacy);
+    }
+    return [...DEFAULT_DOCK_ORDER];
+  }
+
+  function parseStoredFloatingPos(raw) {
+    if (!raw) return null;
+    let obj = raw;
+    if (typeof raw === 'string') {
+      try {
+        obj = JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    }
+    if (!obj || typeof obj !== 'object') return null;
+    const left = Number(obj.left);
+    const top = Number(obj.top);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+    return { left, top };
+  }
+
+  function clampFloatingPosition(left, top, width = 54, height = 27) {
+    const vw = Number(window.innerWidth) || 1280;
+    const vh = Number(window.innerHeight) || 800;
+    const w = Number(width) > 0 ? Number(width) : 54;
+    const h = Number(height) > 0 ? Number(height) : 27;
+    const maxLeft = Math.max(VIEWPORT_PAD_PX, vw - w - VIEWPORT_PAD_PX);
+    const maxTop = Math.max(VIEWPORT_PAD_PX, vh - h - VIEWPORT_PAD_PX);
+    return {
+      left: Math.max(VIEWPORT_PAD_PX, Math.min(maxLeft, Number.isFinite(left) ? left : maxLeft)),
+      top: Math.max(VIEWPORT_PAD_PX, Math.min(maxTop, Number.isFinite(top) ? top : maxTop)),
+    };
+  }
+
+  function getElementChildren(el) {
+    if (!el || !el.children) return [];
+    return Array.from(el.children).filter((c) => c && c.nodeType === 1);
+  }
+
+  function hasAttrSafe(el, attr) {
+    if (!el) return false;
+    if (typeof el.hasAttribute === 'function') {
+      try {
+        return Boolean(el.hasAttribute(attr));
+      } catch {}
+    }
+    try {
+      return el.getAttribute?.(attr) !== null && el.getAttribute?.(attr) !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  function getWidgetDockId(el) {
+    if (!el || el.nodeType !== 1) return null;
+    const explicit = String(el.getAttribute?.(DOCK_ID_ATTR) || '').trim();
+    if (explicit) return explicit;
+    if (el.getAttribute?.(TRIGGER_ATTR) === '1') return DOCK_ID_SELF;
+    if (el.getAttribute?.('data-ag-hud-host') === '1') return 'hud';
+    if (el.getAttribute?.('data-ag-zh-toggle') === '1' || el.id === 'ag-zh-toggle-btn') return 'toggle';
+    return null;
+  }
+
+  function isPluginDockChild(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (getWidgetDockId(el)) return true;
+    if (hasAttrSafe(el, DOCK_ID_ATTR)) return true;
+    if (el.getAttribute?.(TRIGGER_ATTR) === '1') return true;
+    if (el.getAttribute?.('data-ag-hud-host') === '1') return true;
+    if (el.getAttribute?.(FINDER_UI_ATTR) === '1') return true;
+    if (el.getAttribute?.('data-ag-zh-ui') === '1') return true;
+    return false;
+  }
+
+  function resolveDockContainer(footer = findMainComposerFooter()) {
+    if (!footer) return null;
+    const nativeKids = getElementChildren(footer).filter((c) => !isPluginDockChild(c));
+    if (nativeKids.length >= 2) {
+      return nativeKids[nativeKids.length - 1];
+    }
+    return footer;
+  }
+
+  function findNativeAnchor(container, pluginEls) {
+    const kids = getElementChildren(container);
+    for (const child of kids) {
+      if (pluginEls.includes(child)) continue;
+      if (isPluginDockChild(child)) continue;
+      if (hasAttrSafe(child, 'data-ag-zh-ui')) continue;
+      if (hasAttrSafe(child, FINDER_UI_ATTR)) continue;
+      if (hasAttrSafe(child, TRIGGER_ATTR)) continue;
+      return child;
+    }
+    return null;
+  }
+
+  function getDockIndicatorColor() {
+    const modalTheme = getModalTheme();
+    if (modalTheme === 'mint') return isDark ? '#7EC5A9' : '#4F8C7C';
+    if (modalTheme === 'sky') return isDark ? '#7FB5D8' : '#2B78A9';
+    if (modalTheme === 'glass') return isDark ? '#64D2FF' : '#0A7AFF';
+    return isDark ? '#6CE8A4' : '#2D6E96';
+  }
+
+  function ensureDockSlotIndicator() {
+    if (dockSlotIndicator && dockSlotIndicator.isConnected !== false) return dockSlotIndicator;
+    if (!document.body || typeof document.createElement !== 'function') return null;
+    const el = document.createElement('div');
+    el.setAttribute('data-ag-nav-dock-indicator', '1');
+    el.setAttribute(FINDER_UI_ATTR, '1');
+    el.setAttribute('data-ag-zh-ui', '1');
+    el.setAttribute('translate', 'no');
+    Object.assign(el.style, {
+      position: 'fixed',
+      width: '3px',
+      height: '22px',
+      borderRadius: '9999px',
+      pointerEvents: 'none',
+      zIndex: '2147483642',
+      display: 'none',
+      transition: 'left 0.08s ease-out, top 0.08s ease-out',
+    });
+    document.body.appendChild(el);
+    dockSlotIndicator = el;
+    return el;
+  }
+
+  function showDockIndicator(x, centerY) {
+    const el = ensureDockSlotIndicator();
+    if (!el || !Number.isFinite(x) || !Number.isFinite(centerY)) return;
+    const color = getDockIndicatorColor();
+    el.style.background = color;
+    el.style.boxShadow = `0 0 8px ${color}`;
+    el.style.left = `${Math.round(x - 1.5)}px`;
+    el.style.top = `${Math.round(centerY - 11)}px`;
+    el.style.display = 'block';
+  }
+
+  function hideDockIndicator() {
+    if (dockSlotIndicator) {
+      dockSlotIndicator.style.display = 'none';
+    }
+  }
+
+  function buildDockSlots(container, excludeId, dragWidth = 54) {
+    if (!container) return null;
+    const kids = getElementChildren(container);
+    const widgetMap = new Map();
+    const domIds = [];
+    for (const child of kids) {
+      const id = getWidgetDockId(child);
+      if (!id || id === excludeId || widgetMap.has(id)) continue;
+      if (child.style?.display === 'none') continue;
+      widgetMap.set(id, child);
+      domIds.push(id);
+    }
+
+    const orderedOtherIds = [];
+    for (const id of dockOrder) {
+      if (id !== excludeId && widgetMap.has(id)) {
+        orderedOtherIds.push(id);
+      }
+    }
+    for (const id of domIds) {
+      if (!orderedOtherIds.includes(id)) orderedOtherIds.push(id);
+    }
+
+    const visibleOthers = [];
+    for (const id of orderedOtherIds) {
+      const el = widgetMap.get(id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || !(rect.width > 0 && rect.height > 0)) continue;
+      visibleOthers.push({
+        id,
+        el,
+        rect: {
+          left: Number(rect.left) || 0,
+          top: Number(rect.top) || 0,
+          right: Number.isFinite(Number(rect.right)) ? Number(rect.right) : (Number(rect.left) || 0) + Number(rect.width),
+          bottom: Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : (Number(rect.top) || 0) + Number(rect.height),
+          width: Number(rect.width),
+          height: Number(rect.height),
+        },
+      });
+    }
+
+    const anchorIds = visibleOthers.map((v) => v.id);
+    const slots = [];
+    const n = visibleOthers.length;
+    const selfW = Number(dragWidth) > 0 ? Number(dragWidth) : 54;
+
+    if (n > 0) {
+      const groupLeft = Math.min(...visibleOthers.map((v) => v.rect.left));
+      const groupRight = Math.max(...visibleOthers.map((v) => v.rect.right));
+      const groupTop = Math.min(...visibleOthers.map((v) => v.rect.top));
+      const groupBottom = Math.max(...visibleOthers.map((v) => v.rect.bottom));
+      const centerY =
+        visibleOthers.reduce((acc, v) => acc + v.rect.top + v.rect.height / 2, 0) / n;
+
+      for (let k = 0; k <= n; k += 1) {
+        let gapX = 0;
+        let slotLeft = 0;
+        let slotTop = visibleOthers[Math.min(k, n - 1)].rect.top;
+        if (k === 0) {
+          gapX = visibleOthers[0].rect.left - 3;
+          slotLeft = visibleOthers[0].rect.left - selfW - 6;
+          slotTop = visibleOthers[0].rect.top;
+        } else if (k === n) {
+          gapX = visibleOthers[n - 1].rect.right + 3;
+          slotLeft = visibleOthers[n - 1].rect.right + 6;
+          slotTop = visibleOthers[n - 1].rect.top;
+        } else {
+          const prevR = visibleOthers[k - 1].rect;
+          const nextR = visibleOthers[k].rect;
+          gapX = (prevR.right + nextR.left) / 2;
+          slotLeft = nextR.left - selfW - 6;
+          slotTop = (prevR.top + nextR.top) / 2;
+        }
+        slots.push({
+          insertIdxInVisible: k,
+          gapX,
+          slotLeft,
+          slotTop,
+          centerY,
+          anchorIds,
+        });
+      }
+      return { slots, visibleOthers, groupLeft, groupRight, groupTop, groupBottom, centerY };
+    }
+
+    const pluginEls = [...widgetMap.values()];
+    if (triggerBtn) pluginEls.push(triggerBtn);
+    const nativeAnchor = findNativeAnchor(container, pluginEls);
+    const anchorRect = nativeAnchor?.getBoundingClientRect?.();
+    const containerRect = container.getBoundingClientRect?.();
+    const refRect = anchorRect && anchorRect.width > 0 ? anchorRect : containerRect;
+    if (!refRect || !(refRect.width > 0 || refRect.height > 0)) return null;
+
+    const hasAnchor = Boolean(anchorRect && anchorRect.width > 0);
+    const refLeft = Number(refRect.left) || 0;
+    const refTop = Number(refRect.top) || 0;
+    const refHeight = Number(refRect.height) || 27;
+    const gapX = hasAnchor ? refLeft - 3 : refLeft + 3;
+    const slotLeft = hasAnchor ? refLeft - selfW - 6 : refLeft;
+    const slotTop = refTop;
+    const centerY = refTop + refHeight / 2;
+    slots.push({
+      insertIdxInVisible: 0,
+      gapX,
+      slotLeft,
+      slotTop,
+      centerY,
+      anchorIds: [],
+    });
+    return {
+      slots,
+      visibleOthers: [],
+      groupLeft: gapX,
+      groupRight: gapX,
+      groupTop: slotTop,
+      groupBottom: slotTop + refHeight,
+      centerY,
+    };
+  }
+
+  function applyOrderWithMovedId(currentOrder, movedId, visibleOtherIds, insertIdx) {
+    const others = Array.isArray(visibleOtherIds) ? visibleOtherIds.filter((id) => id && id !== movedId) : [];
+    const base = normalizeDockOrder([...(Array.isArray(currentOrder) ? currentOrder : []), movedId, ...others]);
+    if (others.length === 0) {
+      return base;
+    }
+    const hiddenIds = base.filter((id) => id !== movedId && !others.includes(id));
+    const result = [...others];
+    const clampedIdx = Math.max(0, Math.min(insertIdx, result.length));
+    result.splice(clampedIdx, 0, movedId);
+
+    for (const hid of hiddenIds) {
+      const origIdx = base.indexOf(hid);
+      let placed = false;
+      for (let i = origIdx + 1; i < base.length; i += 1) {
+        const afterId = base[i];
+        if (others.includes(afterId)) {
+          const pos = result.indexOf(afterId);
+          if (pos !== -1) {
+            result.splice(pos, 0, hid);
+            placed = true;
+            break;
+          }
+        }
+      }
+      if (!placed) {
+        for (let i = origIdx - 1; i >= 0; i -= 1) {
+          const beforeId = base[i];
+          if (others.includes(beforeId)) {
+            const pos = result.indexOf(beforeId);
+            if (pos !== -1) {
+              result.splice(pos + 1, 0, hid);
+              placed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!placed) result.push(hid);
+    }
+    return normalizeDockOrder(result);
+  }
+
+  const previewStyleBackups = new Map();
+
+  function applyReorderPreviewShifts(visibleOtherItems, dragW, insertIdx, startIdx) {
+    if (!Array.isArray(visibleOtherItems) || !visibleOtherItems.length) return;
+    const step = (Number(dragW) > 0 ? Number(dragW) : 54) + 6;
+    for (let i = 0; i < visibleOtherItems.length; i += 1) {
+      const el = visibleOtherItems[i]?.el;
+      if (!el) continue;
+      let shiftX = 0;
+      if (startIdx < 0) {
+        if (i < insertIdx) shiftX = -step;
+      } else if (insertIdx < startIdx) {
+        if (i >= insertIdx && i < startIdx) shiftX = step;
+      } else if (insertIdx > startIdx) {
+        if (i >= startIdx && i < insertIdx) shiftX = -step;
+      }
+      if (shiftX !== 0) {
+        if (!previewStyleBackups.has(el)) {
+          previewStyleBackups.set(el, {
+            transform: el.style?.transform ?? '',
+            transition: el.style?.transition ?? '',
+          });
+        }
+        el.style.transition = SPRING_SHIFT_TRANSITION;
+        el.style.transform = `translate3d(${shiftX.toFixed(1)}px, 0, 0)`;
+      } else if (previewStyleBackups.has(el)) {
+        const backup = previewStyleBackups.get(el);
+        el.style.transition = SPRING_SHIFT_TRANSITION;
+        el.style.transform = backup.transform;
+      }
+    }
+  }
+
+  function clearReorderPreviewShifts() {
+    if (previewStyleBackups.size === 0) return;
+    for (const [el, backup] of previewStyleBackups.entries()) {
+      if (el?.style) {
+        el.style.transform = backup.transform;
+        el.style.transition = backup.transition;
+      }
+    }
+    previewStyleBackups.clear();
+  }
+
+  function dispatchDockSyncEvent(order) {
+    try {
+      if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+      const detail = { order: [...order], source: 'agent-finder' };
+      const evt =
+        typeof CustomEvent === 'function'
+          ? new CustomEvent(DOCK_SYNC_EVENT, { detail })
+          : { type: DOCK_SYNC_EVENT, detail };
+      window.dispatchEvent(evt);
+    } catch {}
+  }
+
+  function applyDockedTriggerLayout() {
+    if (!triggerBtn) return;
+    triggerBtn.removeAttribute?.(FLOATING_ATTR);
+    triggerBtn.style.position = 'relative';
+    triggerBtn.style.left = '';
+    triggerBtn.style.top = '';
+    triggerBtn.style.right = '';
+    triggerBtn.style.bottom = '';
+    triggerBtn.style.margin = '';
+    triggerBtn.style.zIndex = '';
+    triggerBtn.style.transform = '';
+    isTriggerCurrentlyDocked = true;
+  }
+
+  function applyFloatingTriggerLayout(posOverride = null) {
+    if (!triggerBtn || !document.body) return;
+    if (triggerBtn.parentElement !== document.body) {
+      document.body.appendChild(triggerBtn);
+    }
+    triggerBtn.setAttribute?.(FLOATING_ATTR, '1');
+    triggerBtn.style.position = 'fixed';
+    triggerBtn.style.right = 'auto';
+    triggerBtn.style.bottom = 'auto';
+    triggerBtn.style.margin = '0';
+    triggerBtn.style.zIndex = '2147483640';
+    isTriggerCurrentlyDocked = false;
+
+    const rect = triggerBtn.getBoundingClientRect?.();
+    const w = rect && rect.width > 0 ? rect.width : 54;
+    const h = rect && rect.height > 0 ? rect.height : 27;
+    const vw = Number(window.innerWidth) || 1280;
+    const vh = Number(window.innerHeight) || 800;
+    const rawPos = posOverride || floatingPos || parseStoredFloatingPos(loadTriggerPref(POS_STORAGE_KEY));
+    const baseLeft = rawPos ? rawPos.left : vw - w - 24;
+    const baseTop = rawPos ? rawPos.top : vh - h - 24;
+    const clamped = clampFloatingPosition(baseLeft, baseTop, w, h);
+    floatingPos = { left: Math.round(clamped.left), top: Math.round(clamped.top) };
+    triggerBtn.style.left = `${floatingPos.left}px`;
+    triggerBtn.style.top = `${floatingPos.top}px`;
+  }
+
+  function syncDockOrder({ container = resolveDockContainer() } = {}) {
+    if (triggerDragging) return;
+
+    if (triggerBtn) {
+      if (triggerDocked && container) {
+        applyDockedTriggerLayout();
+      } else if (!triggerDocked) {
+        applyFloatingTriggerLayout();
+      }
+    }
+
+    if (!container || typeof container.insertBefore !== 'function') return;
+
+    const kids = getElementChildren(container);
+    const widgetMap = new Map();
+    const domIds = [];
+    for (const child of kids) {
+      const id = getWidgetDockId(child);
+      if (!id || widgetMap.has(id)) continue;
+      if (id === DOCK_ID_SELF && !triggerDocked) continue;
+      widgetMap.set(id, child);
+      domIds.push(id);
+    }
+    if (triggerDocked && triggerBtn) {
+      widgetMap.set(DOCK_ID_SELF, triggerBtn);
+      if (!domIds.includes(DOCK_ID_SELF)) domIds.push(DOCK_ID_SELF);
+    }
+
+    if (widgetMap.size === 0) return;
+
+    const orderedIds = [];
+    for (const id of dockOrder) {
+      if (widgetMap.has(id)) orderedIds.push(id);
+    }
+    for (const id of domIds) {
+      if (!orderedIds.includes(id)) orderedIds.push(id);
+    }
+    const orderedEls = orderedIds.map((id) => widgetMap.get(id)).filter(Boolean);
+    const nativeAnchor = findNativeAnchor(container, orderedEls);
+
+    const anchorIdx = nativeAnchor ? kids.indexOf(nativeAnchor) : kids.length;
+    const sliceBeforeAnchor = kids.slice(0, anchorIdx).filter((el) => orderedEls.includes(el));
+    const sameParent = orderedEls.every((el) => el.parentElement === container);
+    const orderMatches =
+      sameParent &&
+      sliceBeforeAnchor.length === orderedEls.length &&
+      orderedEls.every((el, idx) => sliceBeforeAnchor[idx] === el) &&
+      (orderedEls.length === 0 || kids[anchorIdx - 1] === orderedEls[orderedEls.length - 1]);
+
+    if (!orderMatches) {
+      for (const el of orderedEls) {
+        container.insertBefore(el, nativeAnchor || null);
+      }
+    }
+  }
+
+  function setDockOrder(next, persist = true, broadcast = true) {
+    const normalized = normalizeDockOrder(next);
+    const changed = normalized.join(',') !== dockOrder.join(',');
+    dockOrder = normalized;
+    if (persist) {
+      saveTriggerPref(DOCK_ORDER_STORAGE_KEY, JSON.stringify(dockOrder));
+    }
+    syncDockOrder();
+    if (broadcast && changed) {
+      dispatchDockSyncEvent(dockOrder);
+    }
+  }
+
+  function bindTriggerSelfDrag(btn) {
+    if (!btn || typeof btn.addEventListener !== 'function') return () => {};
+
+    let moved = false;
+    let startedDocked = false;
+    let dockReorderMode = false;
+    let startedDockedSlotIdx = 0;
+    let dockInsertIdx = 0;
+    let snapCandidate = false;
+    let snapSlotChoice = null;
+    let suppressSnapUntilExit = false;
+    let activePointerId = null;
+    let cachedDockSlots = null;
+    let startX = 0;
+    let startY = 0;
+    let originLeft = 0;
+    let originTop = 0;
+    let originWidth = 54;
+    let originHeight = 27;
+    let dragLeft = 0;
+    let dragTop = 0;
+    let prevDocked = true;
+    let prevDockedPref = null;
+    let prevFloatingPos = null;
+    let prevPosPref = null;
+    let prevOrder = [...DEFAULT_DOCK_ORDER];
+    let prevBtnStyle = { left: '', top: '', right: '', bottom: '' };
+
+    function pickBestDockSlot(dragCenterX, slotsInfo) {
+      if (!slotsInfo?.slots?.length) return null;
+      let best = slotsInfo.slots[0];
+      let bestDist = Infinity;
+      for (const s of slotsInfo.slots) {
+        const d = Math.abs(dragCenterX - s.gapX);
+        if (d < bestDist) {
+          bestDist = d;
+          best = s;
+        }
+      }
+      return best;
+    }
+
+    function computeSnapSlotForFloating(rawLeft, rawTop, width, height, slotsInfo) {
+      if (!slotsInfo?.slots?.length) return null;
+      const dragCenterX = rawLeft + width / 2;
+      const dragCenterY = rawTop + height / 2;
+      if (slotsInfo.visibleOthers.length > 0) {
+        const nearVert = Math.abs(dragCenterY - slotsInfo.centerY) <= SNAP_VERT_THRESHOLD_PX;
+        const nearHoriz =
+          dragCenterX >= slotsInfo.groupLeft - SNAP_HORIZ_MARGIN_PX &&
+          dragCenterX <= slotsInfo.groupRight + SNAP_HORIZ_MARGIN_PX;
+        if (!nearVert || !nearHoriz) return null;
+        return pickBestDockSlot(dragCenterX, slotsInfo);
+      }
+      const s0 = slotsInfo.slots[0];
+      if (
+        Math.abs(dragCenterY - s0.centerY) <= SNAP_VERT_THRESHOLD_PX &&
+        Math.abs(dragCenterX - s0.gapX) <= Math.max(SNAP_HORIZ_MARGIN_PX, width)
+      ) {
+        return s0;
+      }
+      return null;
+    }
+
+    function detachWindowListeners() {
+      window.removeEventListener?.('pointermove', onPointerMove);
+      window.removeEventListener?.('pointerup', onPointerUp);
+      window.removeEventListener?.('pointercancel', onPointerCancel);
+    }
+
+    const onPointerDown = (e) => {
+      if (!e || (e.button !== undefined && e.button !== 0)) return;
+      triggerDragging = true;
+      moved = false;
+      startedDocked = isTriggerCurrentlyDocked;
+      dockReorderMode = false;
+      snapCandidate = false;
+      snapSlotChoice = null;
+      suppressSnapUntilExit = startedDocked;
+      activePointerId = e.pointerId ?? null;
+      prevDocked = triggerDocked;
+      prevDockedPref = loadTriggerPref(DOCKED_STORAGE_KEY);
+      prevFloatingPos = floatingPos ? { left: floatingPos.left, top: floatingPos.top } : null;
+      prevPosPref = loadTriggerPref(POS_STORAGE_KEY);
+      prevOrder = [...dockOrder];
+      prevBtnStyle = {
+        left: btn.style.left || '',
+        top: btn.style.top || '',
+        right: btn.style.right || '',
+        bottom: btn.style.bottom || '',
+      };
+
+      const rect = btn.getBoundingClientRect?.() || { left: 0, top: 0, width: 54, height: 27 };
+      startX = Number(e.clientX) || 0;
+      startY = Number(e.clientY) || 0;
+      originLeft = Number(rect.left) || 0;
+      originTop = Number(rect.top) || 0;
+      originWidth = Number(rect.width) > 0 ? Number(rect.width) : 54;
+      originHeight = Number(rect.height) > 0 ? Number(rect.height) : 27;
+      dragLeft = originLeft;
+      dragTop = originTop;
+
+      const container = resolveDockContainer();
+      cachedDockSlots = container ? buildDockSlots(container, DOCK_ID_SELF, originWidth) : null;
+      if (startedDocked && cachedDockSlots) {
+        const selfOrderIdx = dockOrder.indexOf(DOCK_ID_SELF);
+        startedDockedSlotIdx = cachedDockSlots.visibleOthers.filter((v) => {
+          const vIdx = dockOrder.indexOf(v.id);
+          return vIdx !== -1 && selfOrderIdx !== -1 ? vIdx < selfOrderIdx : v.rect.left < originLeft;
+        }).length;
+        dockInsertIdx = startedDockedSlotIdx;
+      }
+
+      window.addEventListener?.('pointermove', onPointerMove);
+      window.addEventListener?.('pointerup', onPointerUp);
+      window.addEventListener?.('pointercancel', onPointerCancel);
+    };
+
+    const onPointerMove = (e) => {
+      if (!triggerDragging) return;
+      if (activePointerId !== null && e?.pointerId !== undefined && e.pointerId !== activePointerId) return;
+      const dx = (Number(e?.clientX) || 0) - startX;
+      const dy = (Number(e?.clientY) || 0) - startY;
+      const dist = Math.hypot(dx, dy);
+
+      if (!moved) {
+        if (dist <= DRAG_DEADZONE_PX) return;
+        moved = true;
+        btn.__agSuppressClickUntil = Date.now() + 350;
+        closeTriggerMenu();
+        try {
+          if (activePointerId !== null) btn.setPointerCapture?.(activePointerId);
+        } catch {}
+        btn.style.transition = 'none';
+        btn.style.willChange = 'transform';
+        if (!startedDocked) {
+          btn.style.left = `${originLeft}px`;
+          btn.style.top = `${originTop}px`;
+          btn.style.right = 'auto';
+          btn.style.bottom = 'auto';
+        }
+      }
+
+      if (startedDocked && isTriggerCurrentlyDocked) {
+        const dragCenterX = originLeft + originWidth / 2 + dx;
+        const inVertRange = Math.abs(dy) <= DETACH_VERT_THRESHOLD_PX;
+        const inHorizRange =
+          cachedDockSlots && cachedDockSlots.visibleOthers.length > 0
+            ? dragCenterX >= cachedDockSlots.groupLeft - SNAP_HORIZ_MARGIN_PX &&
+              dragCenterX <= cachedDockSlots.groupRight + SNAP_HORIZ_MARGIN_PX
+            : Math.abs(dx) <= SNAP_HORIZ_MARGIN_PX;
+
+        if (inVertRange && inHorizRange) {
+          dockReorderMode = true;
+          btn.style.transition = 'none';
+          btn.style.zIndex = '20';
+          // 零阻尼 1:1 紧跟光标，无缩放、无橡皮筋阻尼
+          btn.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+          const slot = pickBestDockSlot(dragCenterX, cachedDockSlots);
+          if (slot && cachedDockSlots) {
+            dockInsertIdx = slot.insertIdxInVisible;
+            showDockIndicator(slot.gapX, slot.centerY);
+            applyReorderPreviewShifts(
+              cachedDockSlots.visibleOthers,
+              originWidth,
+              dockInsertIdx,
+              startedDockedSlotIdx
+            );
+          }
+          return;
+        }
+
+        // 超过纵向/横向脱扣阈值：立刻脱离底栏变为 position: fixed 全屏自由摆放
+        dockReorderMode = false;
+        clearReorderPreviewShifts();
+        hideDockIndicator();
+        triggerDocked = false;
+        saveTriggerPref(DOCKED_STORAGE_KEY, '0');
+        isTriggerCurrentlyDocked = false;
+        if (document.body && btn.parentElement !== document.body) {
+          document.body.appendChild(btn);
+        }
+        btn.setAttribute?.(FLOATING_ATTR, '1');
+        btn.style.position = 'fixed';
+        btn.style.margin = '0';
+        btn.style.zIndex = '2147483640';
+        btn.style.left = `${originLeft}px`;
+        btn.style.top = `${originTop}px`;
+        btn.style.right = 'auto';
+        btn.style.bottom = 'auto';
+        btn.style.transition = 'none';
+        btn.style.willChange = 'transform';
+        try {
+          if (activePointerId !== null) btn.setPointerCapture?.(activePointerId);
+        } catch {}
+        const detached = clampFloatingPosition(originLeft + dx, originTop + dy, originWidth, originHeight);
+        dragLeft = detached.left;
+        dragTop = detached.top;
+        btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0)`;
+        const freshContainer = resolveDockContainer();
+        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth) : null;
+        return;
+      }
+
+      // 悬浮态：全屏 1:1 零阻尼跟手；回到感应区仅显示落槽指示与邻居让位，不拉扯按钮坐标
+      const clamped = clampFloatingPosition(originLeft + dx, originTop + dy, originWidth, originHeight);
+      dragLeft = clamped.left;
+      dragTop = clamped.top;
+      const snap = computeSnapSlotForFloating(dragLeft, dragTop, originWidth, originHeight, cachedDockSlots);
+      if (suppressSnapUntilExit) {
+        if (!snap) suppressSnapUntilExit = false;
+        snapCandidate = false;
+        snapSlotChoice = null;
+        hideDockIndicator();
+        clearReorderPreviewShifts();
+      } else if (snap) {
+        snapCandidate = true;
+        snapSlotChoice = snap;
+        showDockIndicator(snap.gapX, snap.centerY);
+        applyReorderPreviewShifts(cachedDockSlots?.visibleOthers, originWidth, snap.insertIdxInVisible, -1);
+      } else {
+        snapCandidate = false;
+        snapSlotChoice = null;
+        hideDockIndicator();
+        clearReorderPreviewShifts();
+      }
+      btn.style.transition = 'none';
+      btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0)`;
+    };
+
+    const finishDrag = (e, cancelled = false) => {
+      if (!triggerDragging) return;
+      if (activePointerId !== null && e?.pointerId !== undefined && e.pointerId !== activePointerId) return;
+      triggerDragging = false;
+      const pid = activePointerId;
+      activePointerId = null;
+      suppressSnapUntilExit = false;
+      detachWindowListeners();
+      hideDockIndicator();
+      btn.style.willChange = '';
+      try {
+        if (pid !== null && btn.hasPointerCapture?.(pid)) {
+          btn.releasePointerCapture?.(pid);
+        } else if (pid !== null) {
+          btn.releasePointerCapture?.(pid);
+        }
+      } catch {}
+
+      const slotsSnapshot = cachedDockSlots;
+      cachedDockSlots = null;
+      clearReorderPreviewShifts();
+
+      const wasMoved = moved;
+      if (wasMoved) {
+        btn.__agSuppressClickUntil = Date.now() + 350;
+      }
+      moved = false;
+
+      if (cancelled) {
+        dockReorderMode = false;
+        snapCandidate = false;
+        snapSlotChoice = null;
+        btn.style.transform = '';
+        btn.style.transition = '';
+        btn.style.zIndex = '';
+        triggerDocked = prevDocked;
+        floatingPos = prevFloatingPos ? { left: prevFloatingPos.left, top: prevFloatingPos.top } : null;
+        dockOrder = [...prevOrder];
+        restoreTriggerPref(DOCKED_STORAGE_KEY, prevDockedPref);
+        restoreTriggerPref(POS_STORAGE_KEY, prevPosPref);
+        if (prevDocked) {
+          const rollbackContainer = resolveDockContainer();
+          if (rollbackContainer) {
+            syncDockOrder({ container: rollbackContainer });
+          } else {
+            applyDockedTriggerLayout();
+          }
+        } else if (prevFloatingPos) {
+          applyFloatingTriggerLayout(prevFloatingPos);
+        } else {
+          btn.style.left = prevBtnStyle.left;
+          btn.style.top = prevBtnStyle.top;
+          btn.style.right = prevBtnStyle.right;
+          btn.style.bottom = prevBtnStyle.bottom;
+          isTriggerCurrentlyDocked = false;
+        }
+        return;
+      }
+
+      if (startedDocked && isTriggerCurrentlyDocked) {
+        const wasReorder = dockReorderMode;
+        dockReorderMode = false;
+        btn.style.transform = '';
+        btn.style.transition = '';
+        btn.style.zIndex = '';
+        if (wasReorder && slotsSnapshot && slotsSnapshot.visibleOthers.length > 0) {
+          const visibleOtherIds = slotsSnapshot.visibleOthers.map((v) => v.id);
+          const nextOrder = applyOrderWithMovedId(dockOrder, DOCK_ID_SELF, visibleOtherIds, dockInsertIdx);
+          if (nextOrder.join(',') !== dockOrder.join(',')) {
+            setDockOrder(nextOrder, true, true);
+          }
+        }
+        return;
+      }
+
+      dockReorderMode = false;
+      if (wasMoved && snapCandidate && snapSlotChoice) {
+        const chosen = snapSlotChoice;
+        snapCandidate = false;
+        snapSlotChoice = null;
+        const visibleOtherIds = chosen.anchorIds || [];
+        const nextOrder = applyOrderWithMovedId(dockOrder, DOCK_ID_SELF, visibleOtherIds, chosen.insertIdxInVisible);
+        btn.style.transform = '';
+        btn.style.transition = '';
+        triggerDocked = true;
+        saveTriggerPref(DOCKED_STORAGE_KEY, '1');
+        const orderChanged = nextOrder.join(',') !== dockOrder.join(',');
+        dockOrder = nextOrder;
+        if (orderChanged) {
+          saveTriggerPref(DOCK_ORDER_STORAGE_KEY, JSON.stringify(dockOrder));
+        }
+        syncDockOrder();
+        if (orderChanged) {
+          dispatchDockSyncEvent(dockOrder);
+        }
+        try {
+          onTriggerChange?.(btn);
+        } catch {}
+        return;
+      }
+
+      snapCandidate = false;
+      snapSlotChoice = null;
+      if (wasMoved) {
+        const finalLeft = Math.round(dragLeft);
+        const finalTop = Math.round(dragTop);
+        btn.style.transition = 'none';
+        btn.style.left = `${finalLeft}px`;
+        btn.style.top = `${finalTop}px`;
+        btn.style.right = 'auto';
+        btn.style.bottom = 'auto';
+        btn.style.transform = '';
+        btn.style.transition = '';
+        floatingPos = { left: finalLeft, top: finalTop };
+        saveTriggerPref(POS_STORAGE_KEY, JSON.stringify(floatingPos));
+      } else {
+        btn.style.transform = '';
+        btn.style.transition = '';
+      }
+    };
+
+    const onPointerUp = (e) => finishDrag(e, false);
+    const onPointerCancel = (e) => finishDrag(e, true);
+
+    btn.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      triggerDragging = false;
+      detachWindowListeners();
+      clearReorderPreviewShifts();
+      cachedDockSlots = null;
+      hideDockIndicator();
+      btn.removeEventListener?.('pointerdown', onPointerDown);
+    };
+  }
+
   function mountFooterTrigger() {
     if (!mounted || typeof document === 'undefined' || typeof document.createElement !== 'function') {
       return false;
     }
+    if (triggerDragging && triggerBtn && triggerBtn.isConnected !== false) {
+      return true;
+    }
     const footer = findMainComposerFooter();
-    if (!footer) {
+    const container = resolveDockContainer(footer);
+    if (triggerDocked && !container) {
       const hadTrigger = Boolean(triggerBtn);
+      if (triggerDragCleanup) {
+        try {
+          triggerDragCleanup();
+        } catch {}
+        triggerDragCleanup = null;
+      }
       if (triggerBtn) {
         try {
           triggerBtn.remove?.();
@@ -3606,6 +4561,7 @@ export function createDesktopNavigatorController({
         triggerLabelEl = null;
       }
       triggerFooter = null;
+      isTriggerCurrentlyDocked = false;
       railRoot?.classList?.toggle?.('needs-fallback-search', true);
       if (hadTrigger) {
         try {
@@ -3614,9 +4570,17 @@ export function createDesktopNavigatorController({
       }
       return false;
     }
-    if (triggerBtn && triggerBtn.isConnected !== false && triggerFooter === footer) {
+    if (triggerBtn && triggerBtn.isConnected !== false) {
+      const prevFooter = triggerFooter;
+      triggerFooter = footer || null;
       triggerBtn.style.display = enabled ? 'inline-flex' : 'none';
+      syncDockOrder({ container });
       railRoot?.classList?.toggle?.('needs-fallback-search', false);
+      if (prevFooter !== triggerFooter && container) {
+        try {
+          onTriggerChange?.(triggerBtn);
+        } catch {}
+      }
       return true;
     }
 
@@ -3625,10 +4589,12 @@ export function createDesktopNavigatorController({
       for (const el of stale) el.remove?.();
     } catch {}
 
-    triggerFooter = footer;
+    triggerFooter = footer || null;
     triggerBtn = document.createElement('button');
     triggerBtn.type = 'button';
     triggerBtn.setAttribute(TRIGGER_ATTR, '1');
+    triggerBtn.setAttribute(DOCK_ID_ATTR, DOCK_ID_SELF);
+    triggerBtn.setAttribute(SELF_DRAG_ATTR, '1');
     triggerBtn.setAttribute(FINDER_UI_ATTR, '1');
     triggerBtn.setAttribute('data-ag-zh-ui', '1');
     triggerBtn.setAttribute('translate', 'no');
@@ -3653,21 +4619,9 @@ export function createDesktopNavigatorController({
       toggleTriggerMenu();
     };
     triggerBtn.addEventListener('contextmenu', triggerContextMenuHandler);
+    triggerDragCleanup = bindTriggerSelfDrag(triggerBtn);
 
-    const rightGroup =
-      footer.children && footer.children.length >= 2
-        ? footer.lastElementChild || footer.children[footer.children.length - 1]
-        : null;
-    if (rightGroup && rightGroup.nodeType === 1 && typeof rightGroup.insertBefore === 'function') {
-      const hudHost = rightGroup.querySelector?.('[data-ag-hud-host="1"]');
-      if (hudHost && hudHost.parentElement === rightGroup) {
-        rightGroup.insertBefore(triggerBtn, hudHost);
-      } else {
-        rightGroup.insertBefore(triggerBtn, rightGroup.firstChild || null);
-      }
-    } else {
-      footer.appendChild(triggerBtn);
-    }
+    syncDockOrder({ container });
 
     railRoot?.classList?.toggle?.('needs-fallback-search', false);
     try {
@@ -4476,19 +5430,50 @@ export function createDesktopNavigatorController({
 
   function positionTriggerMenu() {
     if (!triggerMenuRoot || !triggerBtn) return;
+    const pad = 12;
+    const gap = 8;
     let left = 24;
-    let bottom = 56;
+    let topVal = 'auto';
+    let bottomVal = '56px';
+    let placement = 'top';
     try {
       const rect = triggerBtn.getBoundingClientRect?.();
+      const menuRect = triggerMenuRoot.getBoundingClientRect?.();
       const vw = Number(window.innerWidth) || 1280;
       const vh = Number(window.innerHeight) || 800;
-      if (rect && rect.width > 0) {
-        left = Math.max(12, Math.min(vw - 252, rect.left));
-        bottom = Math.max(12, vh - rect.top + 8);
+      const menuW = menuRect && Number(menuRect.width) > 0 && Number(menuRect.width) < vw ? Number(menuRect.width) : 248;
+      const menuH = menuRect && Number(menuRect.height) > 0 && Number(menuRect.height) < vh ? Number(menuRect.height) : 220;
+      if (rect && Number(rect.width) > 0) {
+        const maxLeft = Math.max(pad, vw - menuW - pad);
+        left = Math.max(pad, Math.min(maxLeft, Number(rect.left) || 0));
+        const rectTop = Number(rect.top) || 0;
+        const rectHeight = Number(rect.height) > 0 ? Number(rect.height) : 27;
+        const rectBottom = Number.isFinite(Number(rect.bottom)) ? Number(rect.bottom) : rectTop + rectHeight;
+        const spaceAbove = rectTop - pad;
+        const spaceBelow = vh - rectBottom - pad;
+        const openDown =
+          spaceAbove < menuH + gap
+            ? spaceBelow >= spaceAbove
+            : rectTop + rectHeight / 2 < vh / 2 && spaceBelow >= menuH + gap;
+        if (openDown) {
+          const maxTop = Math.max(pad, vh - menuH - pad);
+          const clampedTop = Math.max(pad, Math.min(maxTop, rectBottom + gap));
+          topVal = `${Math.round(clampedTop)}px`;
+          bottomVal = 'auto';
+          placement = 'bottom';
+        } else {
+          const maxBottom = Math.max(pad, vh - menuH - pad);
+          const clampedBottom = Math.max(pad, Math.min(maxBottom, vh - rectTop + gap));
+          topVal = 'auto';
+          bottomVal = `${Math.round(clampedBottom)}px`;
+          placement = 'top';
+        }
       }
     } catch {}
     triggerMenuRoot.style.left = `${Math.round(left)}px`;
-    triggerMenuRoot.style.bottom = `${Math.round(bottom)}px`;
+    triggerMenuRoot.style.top = topVal;
+    triggerMenuRoot.style.bottom = bottomVal;
+    triggerMenuRoot.setAttribute?.('data-menu-placement', placement);
   }
 
   function openTriggerMenu() {
@@ -4497,9 +5482,9 @@ export function createDesktopNavigatorController({
     if (!triggerMenuRoot) return;
     syncTheme();
     updateSettingsControlsText();
-    positionTriggerMenu();
     triggerMenuOpen = true;
     triggerMenuRoot.classList?.add?.('is-open');
+    positionTriggerMenu();
   }
 
   function closeTriggerMenu() {
@@ -5921,6 +6906,9 @@ export function createDesktopNavigatorController({
   function start() {
     if (mounted || !isDesktopTopWindow()) return;
     mounted = true;
+    triggerDocked = loadTriggerPref(DOCKED_STORAGE_KEY) !== '0';
+    floatingPos = parseStoredFloatingPos(loadTriggerPref(POS_STORAGE_KEY));
+    dockOrder = loadInitialDockOrder();
     lastConvId = resolveConversationId();
     mountDom();
     collectCurrentMessages();
@@ -5946,8 +6934,61 @@ export function createDesktopNavigatorController({
     triggerMenuResizeHandler = () => {
       if (triggerMenuOpen) positionTriggerMenu();
     };
+    triggerStorageHandler = (e) => {
+      if (!e || !e.key) return;
+      if (e.key === DOCKED_STORAGE_KEY) {
+        const nextDocked = e.newValue !== '0';
+        if (nextDocked !== triggerDocked) {
+          triggerDocked = nextDocked;
+          mountFooterTrigger();
+        }
+      } else if (e.key === POS_STORAGE_KEY) {
+        const parsed = parseStoredFloatingPos(e.newValue);
+        if (parsed) {
+          floatingPos = parsed;
+          if (!triggerDocked && triggerBtn && !triggerDragging) {
+            applyFloatingTriggerLayout(parsed);
+          }
+        }
+      } else if (e.key === DOCK_ORDER_STORAGE_KEY) {
+        let nextOrder;
+        if (e.newValue !== null && e.newValue !== undefined && e.newValue !== '') {
+          nextOrder = normalizeDockOrder(e.newValue);
+        } else {
+          const legacy = loadTriggerPref(LEGACY_DOCK_ORDER_KEY);
+          nextOrder = legacy !== null && legacy !== '' ? normalizeDockOrder(legacy) : [...DEFAULT_DOCK_ORDER];
+        }
+        if (nextOrder.join(',') !== dockOrder.join(',')) {
+          dockOrder = nextOrder;
+          syncDockOrder();
+        }
+      } else if (e.key === LEGACY_DOCK_ORDER_KEY) {
+        const primary = loadTriggerPref(DOCK_ORDER_STORAGE_KEY);
+        if (primary === null || primary === '') {
+          const nextOrder =
+            e.newValue !== null && e.newValue !== undefined && e.newValue !== ''
+              ? normalizeDockOrder(e.newValue)
+              : [...DEFAULT_DOCK_ORDER];
+          if (nextOrder.join(',') !== dockOrder.join(',')) {
+            dockOrder = nextOrder;
+            syncDockOrder();
+          }
+        }
+      }
+    };
+    triggerDockSyncHandler = (e) => {
+      const detailOrder = e?.detail?.order;
+      if (detailOrder !== undefined && detailOrder !== null) {
+        dockOrder = normalizeDockOrder(detailOrder);
+      } else {
+        dockOrder = loadInitialDockOrder();
+      }
+      syncDockOrder();
+    };
     document.addEventListener?.('pointerdown', triggerMenuOutsideHandler, true);
     window.addEventListener?.('resize', triggerMenuResizeHandler);
+    window.addEventListener?.('storage', triggerStorageHandler);
+    window.addEventListener?.(DOCK_SYNC_EVENT, triggerDockSyncHandler);
   }
 
   function cleanup() {
@@ -5987,6 +7028,15 @@ export function createDesktopNavigatorController({
       if (triggerMenuResizeHandler) {
         window.removeEventListener?.('resize', triggerMenuResizeHandler);
       }
+      if (triggerStorageHandler) {
+        window.removeEventListener?.('storage', triggerStorageHandler);
+      }
+      if (triggerDockSyncHandler) {
+        window.removeEventListener?.(DOCK_SYNC_EVENT, triggerDockSyncHandler);
+      }
+      if (triggerDragCleanup) {
+        triggerDragCleanup();
+      }
       if (triggerBtn && triggerContextMenuHandler) {
         triggerBtn.removeEventListener?.('contextmenu', triggerContextMenuHandler);
       }
@@ -6006,6 +7056,12 @@ export function createDesktopNavigatorController({
     triggerContextMenuHandler = null;
     triggerMenuOutsideHandler = null;
     triggerMenuResizeHandler = null;
+    triggerStorageHandler = null;
+    triggerDockSyncHandler = null;
+    triggerDragCleanup = null;
+    triggerDragging = false;
+    isTriggerCurrentlyDocked = false;
+    floatingPos = null;
     lastModalScrollAt = 0;
     lastModalPointerX = null;
     lastModalPointerY = null;
@@ -6027,9 +7083,11 @@ export function createDesktopNavigatorController({
       modalHost?.remove?.();
       triggerMenuHost?.remove?.();
       triggerBtn?.remove?.();
+      dockSlotIndicator?.remove?.();
       hlLayerEl?.remove?.();
       styleEl?.remove?.();
     } catch {}
+    dockSlotIndicator = null;
 
     mounted = false;
     modalOpen = false;
