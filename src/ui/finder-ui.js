@@ -82,7 +82,8 @@ export function createDesktopNavigatorController({
   const MAX_SCROLL_STEPS = 16;
   const SCROLL_STEP_WAIT_MS = 50;
   const LOAD_OLDER_BTN_SELECTOR = '[data-testid="load-older-messages-button"]';
-  const MAX_LOAD_OLDER_CLICKS = 20;
+  const EFFECTIVE_LOAD_OLDER_SELECTOR = hostAdapter?.loadOlderBtnSelector || LOAD_OLDER_BTN_SELECTOR;
+  const MAX_LOAD_OLDER_CLICKS = 25;
   const LOAD_OLDER_POLL_SLICE_MS = 60;
   const EDGE_REVEAL_PX = 26;
   const EDGE_HIDE_DELAY_MS = 220;
@@ -1768,6 +1769,13 @@ export function createDesktopNavigatorController({
   function isLoadOlderButtonUsable(btn) {
     if (!btn || btn.isConnected === false) return false;
     if (btn.closest?.('[data-ag-zh-ui="1"]')) return false;
+    if (typeof hostAdapter?.isLoadOlderButtonUsable === 'function') {
+      try {
+        return Boolean(hostAdapter.isLoadOlderButtonUsable(btn));
+      } catch {
+        return false;
+      }
+    }
     if (btn.disabled === true) return false;
     if (typeof btn.hasAttribute === 'function' && btn.hasAttribute('disabled')) return false;
     if (typeof btn.getAttribute === 'function') {
@@ -1778,30 +1786,41 @@ export function createDesktopNavigatorController({
     return true;
   }
 
+  function isLoadOlderButtonBusy(btn) {
+    if (!btn || btn.isConnected === false) return false;
+    if (typeof hostAdapter?.isLoadOlderButtonBusy === 'function') {
+      try {
+        return Boolean(hostAdapter.isLoadOlderButtonBusy(btn));
+      } catch {}
+    }
+    return false;
+  }
+
   function queryRawLoadOlderButton(scroller) {
     try {
       const roots = [
         scroller,
-        document.querySelector?.('[data-testid="conversation-view"]'),
+        resolveActiveScrollHost(),
+        document.querySelector?.(CONV_ROOT_SELECTOR),
       ].filter(Boolean);
       for (const root of roots) {
         if (typeof root.querySelectorAll === 'function') {
-          const btns = root.querySelectorAll(LOAD_OLDER_BTN_SELECTOR) || [];
+          const btns = root.querySelectorAll(EFFECTIVE_LOAD_OLDER_SELECTOR) || [];
           for (const btn of btns) {
             if (btn && btn.isConnected !== false && !btn.closest?.('[data-ag-zh-ui="1"]')) return btn;
           }
         } else if (typeof root.querySelector === 'function') {
-          const btn = root.querySelector(LOAD_OLDER_BTN_SELECTOR);
+          const btn = root.querySelector(EFFECTIVE_LOAD_OLDER_SELECTOR);
           if (btn && btn.isConnected !== false && !btn.closest?.('[data-ag-zh-ui="1"]')) return btn;
         }
       }
       if (typeof document.querySelectorAll === 'function') {
-        const allBtns = document.querySelectorAll(LOAD_OLDER_BTN_SELECTOR) || [];
+        const allBtns = document.querySelectorAll(EFFECTIVE_LOAD_OLDER_SELECTOR) || [];
         for (const btn of allBtns) {
           if (btn && btn.isConnected !== false && !btn.closest?.('[data-ag-zh-ui="1"]')) return btn;
         }
       } else if (typeof document.querySelector === 'function') {
-        const fallback = document.querySelector(LOAD_OLDER_BTN_SELECTOR);
+        const fallback = document.querySelector(EFFECTIVE_LOAD_OLDER_SELECTOR);
         if (fallback && fallback.isConnected !== false && !fallback.closest?.('[data-ag-zh-ui="1"]')) return fallback;
       }
     } catch {}
@@ -1816,14 +1835,22 @@ export function createDesktopNavigatorController({
   function getLoadOlderDomSignature(btn) {
     let count = 0;
     try {
-      const view = document.querySelector?.('[data-testid="conversation-view"]') || document.body;
-      if (view && typeof view.querySelectorAll === 'function') {
-        count =
-          (view.querySelectorAll(USER_MSG_SELECTOR)?.length || 0) +
-          (view.querySelectorAll(AI_MSG_SELECTOR)?.length || 0);
+      if (typeof hostAdapter?.collectMessageElements === 'function') {
+        const list = hostAdapter.collectMessageElements();
+        if (Array.isArray(list)) count = list.length;
+      } else {
+        const view = document.querySelector?.(CONV_ROOT_SELECTOR) || document.body;
+        if (view && typeof view.querySelectorAll === 'function') {
+          count =
+            (view.querySelectorAll(USER_MSG_SELECTOR)?.length || 0) +
+            (view.querySelectorAll(AI_MSG_SELECTOR)?.length || 0);
+        }
       }
     } catch {}
-    const label = String(btn?.getAttribute?.('aria-label') || '');
+    const historyWrap = btn?.closest?.('[data-chat-history]');
+    const historyStateAttr = String(historyWrap?.getAttribute?.('data-chat-history') || '');
+    const visibleSpan = btn?.querySelector?.('span[aria-hidden="false"]');
+    const label = `${btn?.getAttribute?.('aria-label') || ''}|${historyStateAttr}|${visibleSpan?.textContent || btn?.textContent || ''}`.trim();
     return { count, label };
   }
 
@@ -1841,7 +1868,7 @@ export function createDesktopNavigatorController({
       return true;
     }
 
-    // 2) 未在 DOM 中：保持浮层打开不闪屏，标记定位中并尝试自动点击「加载更早的消息」或步进滚动
+    // 2) 未在 DOM 中：保持浮层打开不闪屏，标记定位中并尝试直跳/自动点击「加载更早的消息」或步进滚动
     locatingItemId = item.id;
     if (modalOpen && activeTab === 'current') {
       renderModalResults();
@@ -1852,8 +1879,45 @@ export function createDesktopNavigatorController({
     let cancelled = false;
 
     try {
-      let loadBtn = findLoadOlderMessagesButton(scroller);
-      if (loadBtn) {
+      // 2a) 若宿主提供按 seq/idx 一次性加载历史接口（如 DSH ChatView.loadThrough），优先调用
+      if (typeof hostAdapter?.loadOlderToItem === 'function') {
+        const beforeSig = getLoadOlderDomSignature(queryRawLoadOlderButton(scroller));
+        let invoked = false;
+        try {
+          invoked = Boolean(await hostAdapter.loadOlderToItem(item, { scroller }));
+        } catch {
+          invoked = false;
+        }
+        if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
+          cancelled = true;
+          return false;
+        }
+        if (invoked) {
+          for (let slice = 0; slice < 16; slice += 1) {
+            const found = findConnectedItemMatch(item, query);
+            if (found?.el) {
+              foundEl = found.el;
+              break;
+            }
+            const rawBtn = queryRawLoadOlderButton(scroller);
+            const busy = isLoadOlderButtonBusy(rawBtn);
+            if (slice >= 3 && !busy) {
+              const curSig = getLoadOlderDomSignature(rawBtn);
+              if (curSig.count === beforeSig.count && curSig.label === beforeSig.label) {
+                break;
+              }
+            }
+            await waitScrollStep(80);
+            if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
+              cancelled = true;
+              return false;
+            }
+          }
+        }
+      }
+
+      let loadBtn = !foundEl ? findLoadOlderMessagesButton(scroller) : null;
+      if (!foundEl && loadBtn) {
         let noChangeClicks = 0;
         for (let clickIdx = 0; clickIdx < MAX_LOAD_OLDER_CLICKS; clickIdx += 1) {
           if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
@@ -1864,8 +1928,9 @@ export function createDesktopNavigatorController({
           if (!loadBtn) {
             const rawBtn = queryRawLoadOlderButton(scroller);
             if (!rawBtn) break;
-            for (let slice = 0; slice < 4; slice += 1) {
-              await waitScrollStep(LOAD_OLDER_POLL_SLICE_MS);
+            const maxWaitSlices = isLoadOlderButtonBusy(rawBtn) ? 12 : 4;
+            for (let slice = 0; slice < maxWaitSlices; slice += 1) {
+              await waitScrollStep(80);
               if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
                 cancelled = true;
                 return false;
@@ -1877,7 +1942,9 @@ export function createDesktopNavigatorController({
               }
               loadBtn = findLoadOlderMessagesButton(scroller);
               if (loadBtn) break;
-              if (!queryRawLoadOlderButton(scroller)) break;
+              const checkBtn = queryRawLoadOlderButton(scroller);
+              if (!checkBtn) break;
+              if (!isLoadOlderButtonBusy(checkBtn) && slice >= 3) break;
             }
             if (foundEl) break;
             if (!loadBtn) break;
@@ -1887,8 +1954,8 @@ export function createDesktopNavigatorController({
             loadBtn.click?.();
           } catch {}
           let changed = false;
-          for (let slice = 0; slice < 4; slice += 1) {
-            await waitScrollStep(LOAD_OLDER_POLL_SLICE_MS);
+          for (let slice = 0; slice < 12; slice += 1) {
+            await waitScrollStep(slice < 4 ? LOAD_OLDER_POLL_SLICE_MS : 80);
             if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
               cancelled = true;
               return false;
@@ -1902,6 +1969,8 @@ export function createDesktopNavigatorController({
             const curSig = getLoadOlderDomSignature(rawBtn);
             if (!rawBtn || curSig.count !== prevSig.count || curSig.label !== prevSig.label) {
               changed = true;
+              if (!isLoadOlderButtonBusy(rawBtn)) break;
+            } else if (slice >= 3 && !isLoadOlderButtonBusy(rawBtn)) {
               break;
             }
           }
@@ -1913,7 +1982,7 @@ export function createDesktopNavigatorController({
             noChangeClicks = 0;
           }
         }
-      } else if (scroller && Number(scroller.scrollTop) > 0) {
+      } else if (!foundEl && scroller && Number(scroller.scrollTop) > 0) {
         for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
           if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
             cancelled = true;
@@ -1970,7 +2039,15 @@ export function createDesktopNavigatorController({
       renderModalResults();
     }
     expandedItemId = item.id;
-    const visIdx = visibleResults.findIndex((r) => r.id === item.id);
+    let visIdx = visibleResults.findIndex((r) => r.id === item.id);
+    if (visIdx === -1) {
+      activeFilter = 'all';
+      onlyStarred = false;
+      if (activeTab !== 'current') activeTab = 'current';
+      renderFilters();
+      renderModalResults();
+      visIdx = visibleResults.findIndex((r) => r.id === item.id);
+    }
     if (visIdx >= renderedLimit) {
       renderedLimit = visIdx + PAGE_SIZE;
     }
@@ -4092,16 +4169,23 @@ export function createDesktopNavigatorController({
     }
 
     let snapZoneRect = null;
+    let snapZoneVertMargin = null;
+    let snapZoneHorizMargin = null;
     if (typeof hostAdapter?.getSnapZoneRect === 'function') {
       try {
-        snapZoneRect = normalizeRectBox(
-          hostAdapter.getSnapZoneRect(container, footer || findMainComposerFooter(), {
-            getEffectiveRect: getEffectiveElementRect,
-            isPluginDockChild,
-            getElementChildren,
-            nonMainSelector: NON_MAIN_COMPOSER_SELECTOR,
-          })
-        );
+        const rawSnapZone = hostAdapter.getSnapZoneRect(container, footer || findMainComposerFooter(), {
+          getEffectiveRect: getEffectiveElementRect,
+          isPluginDockChild,
+          getElementChildren,
+          nonMainSelector: NON_MAIN_COMPOSER_SELECTOR,
+        });
+        snapZoneRect = normalizeRectBox(rawSnapZone);
+        if (rawSnapZone && Number.isFinite(Number(rawSnapZone.vertMargin))) {
+          snapZoneVertMargin = Number(rawSnapZone.vertMargin);
+        }
+        if (rawSnapZone && Number.isFinite(Number(rawSnapZone.horizMargin))) {
+          snapZoneHorizMargin = Number(rawSnapZone.horizMargin);
+        }
       } catch {
         snapZoneRect = null;
       }
@@ -4157,6 +4241,10 @@ export function createDesktopNavigatorController({
         groupBottom,
         snapLeft: snapZoneRect ? Math.min(groupLeft, snapZoneRect.left) : groupLeft,
         snapRight: snapZoneRect ? Math.max(groupRight, snapZoneRect.right) : groupRight,
+        snapTop: snapZoneRect ? Math.min(groupTop, snapZoneRect.top) : null,
+        snapBottom: snapZoneRect ? Math.max(groupBottom, snapZoneRect.bottom) : null,
+        snapVertMargin: snapZoneVertMargin,
+        snapHorizMargin: snapZoneHorizMargin,
         centerY,
       };
     }
@@ -4194,6 +4282,10 @@ export function createDesktopNavigatorController({
       groupBottom: slotTop + refHeight,
       snapLeft: snapZoneRect ? Math.min(gapX, snapZoneRect.left) : gapX,
       snapRight: snapZoneRect ? Math.max(gapX, snapZoneRect.right) : gapX,
+      snapTop: snapZoneRect ? Math.min(slotTop, snapZoneRect.top) : null,
+      snapBottom: snapZoneRect ? Math.max(slotTop + refHeight, snapZoneRect.bottom) : null,
+      snapVertMargin: snapZoneVertMargin,
+      snapHorizMargin: snapZoneHorizMargin,
       centerY,
     };
   }
@@ -4453,22 +4545,33 @@ export function createDesktopNavigatorController({
       if (!slotsInfo?.slots?.length) return null;
       const dragCenterX = rawLeft + width / 2;
       const dragCenterY = rawTop + height / 2;
+      const vertPad = Number.isFinite(slotsInfo.snapVertMargin)
+        ? slotsInfo.snapVertMargin
+        : SNAP_VERT_THRESHOLD_PX;
+      const baseHorizPad = Number.isFinite(slotsInfo.snapHorizMargin)
+        ? slotsInfo.snapHorizMargin
+        : SNAP_HORIZ_MARGIN_PX;
+      const isNearVert = (refCenterY) =>
+        Number.isFinite(slotsInfo.snapTop) && Number.isFinite(slotsInfo.snapBottom)
+          ? dragCenterY >= slotsInfo.snapTop - vertPad && dragCenterY <= slotsInfo.snapBottom + vertPad
+          : Math.abs(dragCenterY - refCenterY) <= vertPad;
+
       if (slotsInfo.visibleOthers.length > 0) {
-        const nearVert = Math.abs(dragCenterY - slotsInfo.centerY) <= SNAP_VERT_THRESHOLD_PX;
+        const nearVert = isNearVert(slotsInfo.centerY);
         const zoneLeft = Number.isFinite(slotsInfo.snapLeft) ? slotsInfo.snapLeft : slotsInfo.groupLeft;
         const zoneRight = Number.isFinite(slotsInfo.snapRight) ? slotsInfo.snapRight : slotsInfo.groupRight;
         const nearHoriz =
-          dragCenterX >= zoneLeft - SNAP_HORIZ_MARGIN_PX &&
-          dragCenterX <= zoneRight + SNAP_HORIZ_MARGIN_PX;
+          dragCenterX >= zoneLeft - baseHorizPad &&
+          dragCenterX <= zoneRight + baseHorizPad;
         if (!nearVert || !nearHoriz) return null;
         return pickBestDockSlot(dragCenterX, slotsInfo);
       }
       const s0 = slotsInfo.slots[0];
       const zoneLeft = Number.isFinite(slotsInfo.snapLeft) ? slotsInfo.snapLeft : s0.gapX;
       const zoneRight = Number.isFinite(slotsInfo.snapRight) ? slotsInfo.snapRight : s0.gapX;
-      const horizPad = Math.max(SNAP_HORIZ_MARGIN_PX, width);
+      const horizPad = Math.max(baseHorizPad, width);
       if (
-        Math.abs(dragCenterY - s0.centerY) <= SNAP_VERT_THRESHOLD_PX &&
+        isNearVert(s0.centerY) &&
         dragCenterX >= zoneLeft - horizPad &&
         dragCenterX <= zoneRight + horizPad
       ) {
@@ -4619,14 +4722,14 @@ export function createDesktopNavigatorController({
         return;
       }
 
-      // 悬浮态：全屏 1:1 零阻尼跟手；回到感应区仅显示落槽指示与邻居让位，不拉扯按钮坐标
+      // 悬浮态：全屏 1:1 零阻尼跟手；每次移动实时刷新底栏槽位防止布局变化导致坐标过期
       const clamped = clampFloatingPosition(originLeft + dx, originTop + dy, originWidth, originHeight);
       dragLeft = clamped.left;
       dragTop = clamped.top;
-      if (!cachedDockSlots) {
-        const freshFooter = findMainComposerFooter();
-        const freshContainer = resolveDockContainer(freshFooter);
-        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth, freshFooter) : null;
+      const freshFooter = findMainComposerFooter();
+      const freshContainer = resolveDockContainer(freshFooter);
+      if (freshContainer) {
+        cachedDockSlots = buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth, freshFooter);
       }
       const snap = computeSnapSlotForFloating(dragLeft, dragTop, originWidth, originHeight, cachedDockSlots);
       if (suppressSnapUntilExit) {
@@ -4726,8 +4829,17 @@ export function createDesktopNavigatorController({
       }
 
       dockReorderMode = false;
-      if (wasMoved && snapCandidate && snapSlotChoice) {
-        const chosen = snapSlotChoice;
+      // 松手防叠放兜底：基于最新底栏位置复核一次磁吸感应区，只要按钮落在底栏附近（无论左/中/右），一律归位进工具槽
+      let chosen = snapCandidate && snapSlotChoice ? snapSlotChoice : null;
+      if (wasMoved && !chosen) {
+        const dropFooter = findMainComposerFooter();
+        const dropContainer = resolveDockContainer(dropFooter);
+        const dropSlots = dropContainer
+          ? buildDockSlots(dropContainer, DOCK_ID_SELF, originWidth, dropFooter)
+          : slotsSnapshot;
+        chosen = computeSnapSlotForFloating(dragLeft, dragTop, originWidth, originHeight, dropSlots);
+      }
+      if (wasMoved && chosen) {
         snapCandidate = false;
         snapSlotChoice = null;
         const visibleOtherIds = chosen.anchorIds || [];

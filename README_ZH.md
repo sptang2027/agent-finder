@@ -104,7 +104,7 @@ agent-finder/
 | 适配客户端 | 当前状态 | 说明 |
 | --- | --- | --- |
 | **Antigravity 桌面版**（macOS） | ✅ 已可用 | 零改包事件驱动 CDP + 只读 SQLite 历史 |
-| **Codex 桌面版**（`/Applications/ChatGPT.app`，macOS） | ✅ 已可用 | 零改包直通 CDP（`DevToolsActivePort` + `app://-/`）+ 只读 SQLite/JSONL 历史与跨对话跳转 |
+| **Codex 桌面版**（`/Applications/ChatGPT.app`，macOS） | ✅ 已可用 | 零改包直通 CDP（`DevToolsActivePort` + `app://-/`）+ 只读 SQLite/JSONL 历史、自动展开折叠过程栏定位与跨对话跳转 |
 | **DeepSeek Harness 桌面版**（`/Applications/DeepSeek Harness.app`，macOS） | ✅ 已可用 | 零改包直通 CDP（`DevToolsActivePort` + `dsh-app://app/`）+ 严格只读 zstd `~/.dsh/sessions` 历史与跨对话跳转 |
 | **Claude Code** | 🔜 规划中 | 后续适配目标，复用同一套 `core` 与 `ui` 原语 |
 

@@ -334,6 +334,8 @@ function parseDshSessionFile(
   let title = '';
   let compactedCount = 0;
   let latestCompactOrd = null;
+  let fallbackCompactCount = 0;
+  let fallbackLatestCompactOrd = null;
   let fallbackSeq = 0;
   let totalDecompressed = 0;
   const items = [];
@@ -364,6 +366,13 @@ function parseDshSessionFile(
     if (objType === 'session/title') {
       const t = String(obj.data?.title || '').replace(/\s+/g, ' ').trim();
       if (t) title = t.slice(0, 64);
+      return;
+    }
+
+    if (objType === 'compaction/end' || objType === 'compaction/summary') {
+      const ordinal = Number.isFinite(Number(obj.seq)) ? Number(obj.seq) : fallbackSeq;
+      fallbackCompactCount += 1;
+      fallbackLatestCompactOrd = fallbackLatestCompactOrd === null ? ordinal : Math.max(fallbackLatestCompactOrd, ordinal);
       return;
     }
 
@@ -470,6 +479,11 @@ function parseDshSessionFile(
 
   const project = resolveProject({ cwd, encodedCwd });
   const cappedItems = maxItems > 0 && items.length > maxItems ? items.slice(-maxItems) : items;
+
+  if (compactedCount === 0 && fallbackCompactCount > 0) {
+    compactedCount = fallbackCompactCount;
+    latestCompactOrd = fallbackLatestCompactOrd;
+  }
 
   return {
     sessionId,

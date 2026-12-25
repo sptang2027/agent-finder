@@ -2727,3 +2727,281 @@ test('Codex multiple visible scroll hosts collects ONLY the active main conversa
   assert.equal(cardsWithoutMcp.length, 2, '缺少 data-mcp-app-scroll-host 时仍应只采集活动 page-surface 内的 2 条消息');
   assert.equal(cardsWithoutMcp.join('\n').includes('非活动分屏容器提问'), false, '缺少 MCP 标记时仍不得混入非活动分屏消息');
 });
+
+test('Codex 实测回归：#2 外层全窗 page-surface 包裹侧栏 + 内层 display:contents page-surface 时仍正确识别活跃 threadId、采集当前消息并停靠 FooterActions', (t) => {
+  const built = buildArtifacts();
+  const storage = new Map();
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag) {
+      this.tagName = String(tag || 'div').toUpperCase();
+      this.nodeType = 1;
+      this.children = [];
+      this.parentElement = null;
+      this.attrs = new Map();
+      this.style = {
+        setProperty(k, v) { this[k] = v; },
+        removeProperty(k) { delete this[k]; },
+        getPropertyValue(k) { return this[k] || ''; },
+      };
+      this.listeners = new Map();
+      this.shadowRoot = null;
+      this.textContent = '';
+      this.className = '';
+      this.computedStyle = { display: 'block', visibility: 'visible', flexDirection: 'row' };
+      this._rect = { left: 100, top: 100, width: 400, height: 40, right: 500, bottom: 140 };
+      this._checkVis = true;
+      this._offsetParent = { tagName: 'BODY' };
+      this.classList = {
+        add: (...cls) => {
+          const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.add(c));
+          this.className = [...set].join(' ');
+        },
+        remove: (...cls) => {
+          const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.delete(c));
+          this.className = [...set].join(' ');
+        },
+        toggle: (c, force) => {
+          const has = this.classList.contains(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) this.classList.add(c); else this.classList.remove(c);
+          return next;
+        },
+        contains: (c) => String(this.className || '').split(/\s+/).includes(c),
+      };
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) {
+        if (cur === doc.documentElement) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    get innerText() { return this.textContent; }
+    set innerText(v) { this.textContent = String(v ?? ''); }
+    get offsetParent() { return this._offsetParent; }
+    checkVisibility() { return this._checkVis; }
+    getBoundingClientRect() { return this._rect; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'class') this.className = String(v); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(child) {
+      if (child.parentElement) child.parentElement.removeChild(child);
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child.parentElement) child.parentElement.removeChild(child);
+      child.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      child.parentElement = null;
+      return child;
+    }
+    remove() { this.parentElement?.removeChild(this); }
+    contains(other) {
+      let cur = other;
+      while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+      return false;
+    }
+    attachShadow() {
+      const sr = new MiniEl('shadow-root');
+      sr.nodeType = 11;
+      sr.host = this;
+      this.shadowRoot = sr;
+      return sr;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    }
+    click() {
+      for (const fn of this.listeners.get('click') || []) {
+        fn({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} });
+      }
+    }
+    matches(sel) {
+      return String(sel).split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        if (part.startsWith('.')) {
+          return this.classList.contains(part.slice(1));
+        }
+        const tagM = part.match(/^([a-zA-Z0-9-]+)/);
+        if (tagM && this.tagName !== tagM[1].toUpperCase()) return false;
+        const attrs = [...part.matchAll(/\[([^\]=~*^$]+)(?:([*^$]?=)"?([^"\]]*)"?)?\]/g)];
+        for (const [, k, op, v] of attrs) {
+          if (!op) { if (!this.hasAttribute(k)) return false; continue; }
+          const cur = this.getAttribute(k);
+          if (cur === null) return false;
+          if (op === '=' && cur !== v) return false;
+          if (op === '*=' && !cur.includes(v)) return false;
+        }
+        return true;
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (c.nodeType === 1 && c.matches(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const html = new MiniEl('html');
+  html._rect = { left: 0, top: 0, width: 1349, height: 849, right: 1349, bottom: 849 };
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  body._rect = { left: 0, top: 0, width: 1349, height: 849, right: 1349, bottom: 849 };
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Outer full-window wrapper with data-app-shell-page-surface="true" enclosing BOTH sidebar and main!
+  const outerShell = new MiniEl('div');
+  outerShell.setAttribute('data-app-shell-page-surface', 'true');
+  outerShell.computedStyle = { display: 'flex', visibility: 'visible' };
+  outerShell._rect = { left: 0, top: 0, width: 1349, height: 849, right: 1349, bottom: 849 };
+
+  const sideRow = new MiniEl('div');
+  sideRow.setAttribute('data-sidebar-archive-thread-id', '01a26481-294b-7242-b3e0-2fe48ddaba6e');
+  sideRow.setAttribute('data-app-action-sidebar-thread-active', 'true');
+  sideRow.setAttribute('data-app-action-sidebar-thread-selected', 'true');
+  sideRow.setAttribute('data-app-action-sidebar-thread-id', 'local:01a26481-294b-7242-b3e0-2fe48ddaba6e');
+  sideRow._rect = { left: 8, top: 547, width: 309, height: 30, right: 317, bottom: 577 };
+  outerShell.appendChild(sideRow);
+
+  // Inner display: contents wrapper with 0x0 rect, checkVisibility()=false, offsetParent=null (exact Chromium behavior!)
+  const innerContentsSurface = new MiniEl('div');
+  innerContentsSurface.setAttribute('data-app-shell-page-surface', 'true');
+  innerContentsSurface.className = 'contents';
+  innerContentsSurface.computedStyle = { display: 'contents', visibility: 'visible' };
+  innerContentsSurface._rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  innerContentsSurface._checkVis = false;
+  innerContentsSurface._offsetParent = null;
+
+  const scrollHost = new MiniEl('div');
+  scrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  scrollHost._rect = { left: 325, top: 20, width: 1024, height: 829, right: 1349, bottom: 849 };
+
+  const userBubble = new MiniEl('div');
+  userBubble.setAttribute('data-user-message-bubble', 'true');
+  userBubble.textContent = '实测 Codex 用户消息';
+  const asstMsg = new MiniEl('div');
+  asstMsg.setAttribute('data-markdown-text-style', 'assistant-message');
+  asstMsg.textContent = '实测 Codex 助手回复';
+  scrollHost.appendChild(userBubble);
+  scrollHost.appendChild(asstMsg);
+
+  const footerResp = new MiniEl('div');
+  footerResp.setAttribute('data-composer-footer-responsive', '');
+  footerResp._rect = { left: 469, top: 735, width: 736, height: 98, right: 1205, bottom: 833 };
+  const trailing = new MiniEl('div');
+  trailing.setAttribute('data-composer-trailing-controls', 'true');
+  trailing.className = 'contents';
+  trailing.computedStyle = { display: 'contents', visibility: 'visible' };
+  trailing._checkVis = false;
+  trailing._offsetParent = null;
+  trailing._rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  const footerActions = new MiniEl('div');
+  footerActions.className = 'FooterActions-YmzKe5 flex shrink-0 items-center ms-auto';
+  footerActions.computedStyle = { display: 'flex', visibility: 'visible', flexDirection: 'row' };
+  footerActions._rect = { left: 1125, top: 797, width: 72, height: 28, right: 1197, bottom: 825 };
+  const dictBtn = new MiniEl('button');
+  dictBtn.setAttribute('data-dictation-button', 'idle');
+  dictBtn._rect = { left: 1133, top: 797, width: 28, height: 28, right: 1161, bottom: 825 };
+  footerActions.appendChild(dictBtn);
+  trailing.appendChild(footerActions);
+  footerResp.appendChild(trailing);
+  scrollHost.appendChild(footerResp);
+  innerContentsSurface.appendChild(scrollHost);
+  outerShell.appendChild(innerContentsSurface);
+  body.appendChild(outerShell);
+
+  const doc = {
+    readyState: 'complete',
+    title: 'Codex',
+    documentElement: html,
+    head,
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/index.html', search: '', hash: '' },
+    navigator: { language: 'zh-CN' },
+    innerWidth: 1349,
+    innerHeight: 849,
+    getComputedStyle: (el) => el.computedStyle || { display: 'block', visibility: 'visible' },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+  win.document = doc;
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
+    clearInterval: (id) => { timers.delete(id); clearInterval(id); },
+    console,
+  };
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, sandbox);
+  assert.equal(win.__agentFinderReadPageContext().conversationId, '01a26481-294b-7242-b3e0-2fe48ddaba6e');
+
+  const trigger = body.querySelector('[data-ag-nav-trigger="1"]');
+  assert.ok(trigger, '应挂载检索按钮');
+  assert.equal(trigger.parentElement, footerActions, '应穿透 display:contents page-surface 停靠到 FooterActions');
+
+  trigger.click();
+  const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
+  const cards = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cards.length, 2, '应穿透 display:contents page-surface 准确采集当前对话 2 条消息');
+});

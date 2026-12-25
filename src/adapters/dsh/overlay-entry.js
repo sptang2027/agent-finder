@@ -508,27 +508,187 @@
   function getDshSnapZoneRect(container, footer, { getEffectiveRect, isPluginDockChild, getElementChildren, nonMainSelector } = {}) {
     if (!container) return null;
     try {
+      const rects = [];
+      const pushRect = (r) => {
+        if (!r) return;
+        const w = Number(r.width) || 0;
+        const h = Number(r.height) || 0;
+        if (w <= 0 || h <= 0) return;
+        const left = Number(r.left) || 0;
+        const top = Number(r.top) || 0;
+        const right = Number.isFinite(Number(r.right)) ? Number(r.right) : left + w;
+        const bottom = Number.isFinite(Number(r.bottom)) ? Number(r.bottom) : top + h;
+        rects.push({ left, top, right, bottom, width: right - left, height: bottom - top });
+      };
+
       const card =
         footer?.matches?.('[data-composer-card]')
           ? footer
           : footer?.querySelector?.('[data-composer-card]') || container.closest?.('[data-composer-card]');
       if (card) {
+        const cardRect = card.getBoundingClientRect?.();
+        pushRect(cardRect);
         const row = findDshCardToolbarRow(card, {
           isPluginDockChild,
           getElementChildren: getElementChildren || ((el) => (el?.children ? Array.from(el.children) : [])),
           nonMainSelector,
         });
-        const rowRect = row?.getBoundingClientRect?.();
-        if (rowRect && rowRect.width > 0 && rowRect.height > 0) {
-          return rowRect;
+        pushRect(row?.getBoundingClientRect?.());
+
+        const seat = card.closest?.('[data-composer-seat]');
+        const seatRect = seat?.getBoundingClientRect?.();
+        if (cardRect && seatRect && seatRect.bottom > cardRect.bottom && seatRect.bottom - cardRect.bottom <= 60) {
+          pushRect({
+            left: cardRect.left,
+            top: cardRect.top,
+            right: Number.isFinite(Number(cardRect.right)) ? Number(cardRect.right) : (Number(cardRect.left) || 0) + (Number(cardRect.width) || 0),
+            bottom: seatRect.bottom,
+            width: Number(cardRect.width) || 0,
+            height: seatRect.bottom - (Number(cardRect.top) || 0),
+          });
         }
       }
-      if (typeof getEffectiveRect === 'function') {
-        return getEffectiveRect(container);
+
+      if (rects.length > 0) {
+        const left = Math.min(...rects.map((x) => x.left));
+        const top = Math.min(...rects.map((x) => x.top));
+        const right = Math.max(...rects.map((x) => x.right));
+        const bottom = Math.max(...rects.map((x) => x.bottom));
+        return {
+          left,
+          top,
+          right,
+          bottom,
+          width: right - left,
+          height: bottom - top,
+          vertMargin: 48,
+          horizMargin: 112,
+        };
       }
-      return container.getBoundingClientRect?.() || null;
+      if (typeof getEffectiveRect === 'function') {
+        const eff = getEffectiveRect(container);
+        return eff ? { ...eff, vertMargin: 48, horizMargin: 112 } : null;
+      }
+      const raw = container.getBoundingClientRect?.() || null;
+      return raw ? { ...raw, vertMargin: 48, horizMargin: 112 } : null;
     } catch {
       return null;
+    }
+  }
+
+  function resolveCurrentReactFiber(fiber) {
+    if (!fiber) return null;
+    try {
+      let root = fiber;
+      let hops = 0;
+      while (root && root.return && hops < 2000) {
+        root = root.return;
+        hops += 1;
+      }
+      if (root && root.stateNode && root.stateNode.current && root.stateNode.current !== root && fiber.alternate) {
+        return fiber.alternate;
+      }
+    } catch {}
+    return fiber;
+  }
+
+  function getDshHistoryStateAttr(btn) {
+    const wrap = btn?.closest?.('[data-chat-history]');
+    return String(wrap?.getAttribute?.('data-chat-history') || '').trim().toLowerCase();
+  }
+
+  function getDshVisibleHistoryLabel(btn) {
+    if (!btn) return '';
+    try {
+      const visSpan = btn.querySelector?.('span[aria-hidden="false"]');
+      if (visSpan) return String(visSpan.textContent || '').trim();
+    } catch {}
+    return String(btn.textContent || '').trim();
+  }
+
+  function isDshLoadOlderButtonBusy(btn) {
+    if (!btn || btn.isConnected === false) return false;
+    const state = getDshHistoryStateAttr(btn);
+    if (state === 'loading' || state === 'processing') return true;
+    const label = getDshVisibleHistoryLabel(btn);
+    return /正在加载|正在处理|loading|processing/i.test(label);
+  }
+
+  function isDshLoadOlderButtonUsable(btn) {
+    if (!btn || btn.isConnected === false) return false;
+    if (btn.disabled === true) return false;
+    if (typeof btn.hasAttribute === 'function' && btn.hasAttribute('disabled')) return false;
+    if (typeof btn.getAttribute === 'function') {
+      if (btn.getAttribute('disabled') !== null) return false;
+      const ariaDisabled = String(btn.getAttribute('aria-disabled') || '').toLowerCase();
+      if (ariaDisabled === 'true') return false;
+    }
+    if (isDshLoadOlderButtonBusy(btn)) return false;
+    const state = getDshHistoryStateAttr(btn);
+    if (state === 'start' || state === 'complete' || state === 'exhausted') return false;
+    const label = getDshVisibleHistoryLabel(btn);
+    if (/已到会话开头|start of/i.test(label)) return false;
+    return true;
+  }
+
+  function findDshLoadThroughFn(scroller = null) {
+    if (typeof document === 'undefined') return null;
+    const candidates = [];
+    const seen = new Set();
+    const push = (el) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      candidates.push(el);
+    };
+    const rootScope = scroller?.closest?.('[data-conversation-session], [data-conversation-content], main') || scroller;
+    if (rootScope) {
+      push(rootScope.querySelector?.('[data-chat-history]'));
+      push(rootScope.querySelector?.('[data-chat-flow]'));
+      push(scroller);
+      push(rootScope);
+    }
+    if (typeof document.querySelectorAll === 'function') {
+      const selectors = ['[data-chat-history]', '[data-chat-flow]', '[data-conversation-scroll]'];
+      for (const sel of selectors) {
+        try {
+          for (const el of document.querySelectorAll(sel)) {
+            if (!el || seen.has(el)) continue;
+            if (!isDshElVisible(el)) continue;
+            push(el);
+          }
+        } catch {}
+      }
+    }
+    for (const node of candidates) {
+      try {
+        const fiberKey = Object.keys(node).find((k) => k.startsWith('__reactFiber'));
+        if (!fiberKey) continue;
+        let f = resolveCurrentReactFiber(node[fiberKey]);
+        for (let i = 0; i < 24 && f; i += 1) {
+          if (f.memoizedProps && typeof f.memoizedProps.loadThrough === 'function') {
+            return f.memoizedProps.loadThrough;
+          }
+          f = f.return;
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  async function loadDshOlderToItem(item, { scroller } = {}) {
+    const seq = Number(item?.idx);
+    if (!Number.isFinite(seq)) return false;
+    const loadThrough = findDshLoadThroughFn(scroller);
+    if (typeof loadThrough !== 'function') return false;
+    try {
+      let timer = null;
+      const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(resolve, 3500);
+      });
+      await Promise.race([Promise.resolve(loadThrough(seq)).finally(() => clearTimeout(timer)), timeoutPromise]);
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -1100,6 +1260,10 @@
     findComposerFooter: findDshComposerFooter,
     resolveDockContainer: resolveDshDockContainer,
     getSnapZoneRect: getDshSnapZoneRect,
+    loadOlderBtnSelector: '[data-chat-history] button',
+    isLoadOlderButtonUsable: isDshLoadOlderButtonUsable,
+    isLoadOlderButtonBusy: isDshLoadOlderButtonBusy,
+    loadOlderToItem: loadDshOlderToItem,
     collectMessageElements: collectDshMessageElements,
     readElementText: readDshElementText,
     isExcludedElement: hasExcludedFlowAncestor,

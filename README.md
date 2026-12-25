@@ -108,7 +108,7 @@ agent-finder/
 | Agent Host | Status | Notes |
 | --- | --- | --- |
 | **Antigravity Desktop** (macOS) | ✅ Ready | Zero-patch event-driven CDP + read-only SQLite history |
-| **Codex Desktop** (`/Applications/ChatGPT.app`, macOS) | ✅ Ready | Zero-patch CDP (`DevToolsActivePort` + `app://-/`) + read-only SQLite/JSONL history &amp; thread jump |
+| **Codex Desktop** (`/Applications/ChatGPT.app`, macOS) | ✅ Ready | Zero-patch CDP (`DevToolsActivePort` + `app://-/`) + read-only SQLite/JSONL history, auto-expanding collapsed activity turns &amp; thread jump |
 | **DeepSeek Harness Desktop** (`/Applications/DeepSeek Harness.app`, macOS) | ✅ Ready | Zero-patch CDP (`DevToolsActivePort` + `dsh-app://app/`) + read-only zstd `~/.dsh/sessions` history &amp; session jump |
 | **Claude Code** | 🔜 Planned | Future adapter target using the shared `core` &amp; `ui` primitives |
 

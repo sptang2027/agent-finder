@@ -2612,3 +2612,332 @@ test('DSH prefers visible [data-conversation-content]/[data-conversation-scroll]
   openBtn.click();
   assert.equal(historyLinkClicked, 0, '独立 [data-chat-history] 容器内的内部链接不得被误点击');
 });
+
+test('DSH 实测回归：#6 放宽居中卡片磁吸感应范围；#7 支持 [data-chat-history] button 与 Fiber loadThrough(seq) 直跳压缩前历史及末尾兜底展开', async (t) => {
+  const built = buildArtifacts();
+  const storage = new Map();
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag) {
+      this.tagName = String(tag || 'div').toUpperCase();
+      this.nodeType = 1;
+      this.children = [];
+      this.parentElement = null;
+      this.attrs = new Map();
+      this.style = {
+        setProperty(k, v) { this[k] = v; },
+        removeProperty(k) { delete this[k]; },
+        getPropertyValue(k) { return this[k] || ''; },
+      };
+      this.listeners = new Map();
+      this.shadowRoot = null;
+      this.textContent = '';
+      this.className = '';
+      this.disabled = false;
+      this.computedStyle = { display: 'block', visibility: 'visible', flexDirection: 'row' };
+      this._rect = { left: 421, top: 690, width: 712, height: 100, right: 1133, bottom: 790 };
+      this.classList = {
+        add: (...cls) => {
+          const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.add(c));
+          this.className = [...set].join(' ');
+        },
+        remove: (...cls) => {
+          const set = new Set(String(this.className || '').split(/\s+/).filter(Boolean));
+          cls.forEach((c) => set.delete(c));
+          this.className = [...set].join(' ');
+        },
+        toggle: (c, force) => {
+          const has = this.classList.contains(c);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) this.classList.add(c); else this.classList.remove(c);
+          return next;
+        },
+        contains: (c) => String(this.className || '').split(/\s+/).includes(c),
+      };
+    }
+    get isConnected() {
+      let cur = this;
+      while (cur) { if (cur === doc.documentElement) return true; cur = cur.parentElement; }
+      return false;
+    }
+    get innerText() { return this.textContent; }
+    set innerText(v) { this.textContent = String(v ?? ''); }
+    getBoundingClientRect() { return this._rect; }
+    setAttribute(k, v) { this.attrs.set(k, String(v)); if (k === 'class') this.className = String(v); }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    removeAttribute(k) { this.attrs.delete(k); }
+    appendChild(child) {
+      if (child.parentElement) child.parentElement.removeChild(child);
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child.parentElement) child.parentElement.removeChild(child);
+      child.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+      return child;
+    }
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx >= 0) this.children.splice(idx, 1);
+      child.parentElement = null;
+      return child;
+    }
+    remove() { this.parentElement?.removeChild(this); }
+    contains(other) {
+      let cur = other;
+      while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+      return false;
+    }
+    attachShadow() {
+      const sr = new MiniEl('shadow-root');
+      sr.nodeType = 11;
+      sr.host = this;
+      this.shadowRoot = sr;
+      return sr;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    }
+    dispatch(type, ev = {}) {
+      for (const fn of this.listeners.get(type) || []) {
+        fn({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {}, ...ev });
+      }
+    }
+    click() { this.dispatch('click'); }
+    matches(sel) {
+      return String(sel).split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        if (part.startsWith('.')) {
+          return this.classList.contains(part.slice(1));
+        }
+        const tagM = part.match(/^([a-zA-Z0-9-]+)/);
+        if (tagM && this.tagName !== tagM[1].toUpperCase()) return false;
+        const attrs = [...part.matchAll(/\[([^\]=~*^$]+)(?:([*^$]?=)"?([^"\]]*)"?)?\]/g)];
+        for (const [, k, op, v] of attrs) {
+          if (!op) { if (!this.hasAttribute(k)) return false; continue; }
+          const cur = this.getAttribute(k);
+          if (cur === null) return false;
+          if (op === '=' && cur !== v) return false;
+          if (op === '*=' && !cur.includes(v)) return false;
+        }
+        return true;
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children || []) {
+          if (c.nodeType === 1 && c.matches(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+  }
+
+  const html = new MiniEl('html');
+  html._rect = { left: 0, top: 0, width: 1280, height: 820, right: 1280, bottom: 820 };
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  body._rect = { left: 0, top: 0, width: 1280, height: 820, right: 1280, bottom: 820 };
+  html.appendChild(head);
+  html.appendChild(body);
+
+  const convScroll = new MiniEl('div');
+  convScroll.setAttribute('data-conversation-scroll', '');
+  convScroll.setAttribute('data-conversation-session', 'session-compact-1');
+  convScroll.scrollHeight = 4000;
+  convScroll.clientHeight = 744;
+  convScroll.scrollTop = 3200;
+  convScroll._rect = { left: 281, top: 76, width: 998, height: 744, right: 1279, bottom: 820 };
+
+  const chatFlow = new MiniEl('div');
+  chatFlow.setAttribute('data-chat-flow', '');
+  const olderWrap = new MiniEl('div');
+  olderWrap.setAttribute('data-chat-history', 'idle');
+  const olderBtn = new MiniEl('button');
+  const olderSpan = new MiniEl('span');
+  olderSpan.setAttribute('aria-hidden', 'false');
+  olderSpan.textContent = '加载更早';
+  olderBtn.appendChild(olderSpan);
+  olderWrap.appendChild(olderBtn);
+  chatFlow.appendChild(olderWrap);
+
+  const recentUser = new MiniEl('div');
+  recentUser.setAttribute('data-chat-flow-kind', 'user');
+  recentUser.textContent = '最新一轮提问';
+  recentUser._rect = { left: 421, top: 300, width: 600, height: 40, right: 1021, bottom: 340 };
+  chatFlow.appendChild(recentUser);
+
+  const loadThroughSeqs = [];
+  olderWrap.__reactFiber$dsh = {
+    memoizedProps: {
+      loadThrough: async (seq) => {
+        loadThroughSeqs.push(seq);
+        const restored = new MiniEl('div');
+        restored.setAttribute('data-chat-flow-kind', 'user');
+        restored.textContent = '压缩前第一条原始提问内容在这里';
+        restored._rect = { left: 421, top: 100, width: 600, height: 40, right: 1021, bottom: 140 };
+        chatFlow.insertBefore(restored, recentUser);
+      },
+    },
+    return: null,
+  };
+
+  convScroll.appendChild(chatFlow);
+  body.appendChild(convScroll);
+
+  // Composer seat + centered card + bottom row + trailing
+  const seat = new MiniEl('div');
+  seat.setAttribute('data-composer-seat', '');
+  seat._rect = { left: 281, top: 690, width: 993, height: 130, right: 1274, bottom: 820 };
+  const card = new MiniEl('div');
+  card.setAttribute('data-composer-card', 'true');
+  card._rect = { left: 421, top: 690, width: 712, height: 100, right: 1133, bottom: 790 };
+  const row = new MiniEl('div');
+  row.className = 'JZLxKW_row';
+  row._rect = { left: 421, top: 746, width: 712, height: 44, right: 1133, bottom: 790 };
+  const trailing = new MiniEl('div');
+  trailing.className = 'JZLxKW_trailing';
+  trailing._rect = { left: 718, top: 750, width: 407, height: 32, right: 1125, bottom: 782 };
+  const sendBtn = new MiniEl('button');
+  sendBtn.setAttribute('aria-label', '发送消息');
+  sendBtn._rect = { left: 1093, top: 750, width: 32, height: 32, right: 1125, bottom: 782 };
+  trailing.appendChild(sendBtn);
+  row.appendChild(trailing);
+  card.appendChild(row);
+  seat.appendChild(card);
+  body.appendChild(seat);
+
+  // Start detached above composer card
+  storage.set('agentFinderDocked', '0');
+  storage.set('agentFinderPos', JSON.stringify({ left: 460, top: 520 }));
+
+  const winListeners = new Map();
+  const doc = {
+    readyState: 'complete',
+    title: 'DSH',
+    documentElement: html,
+    head,
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    location: { protocol: 'dsh-app:', hostname: 'app', pathname: '/', search: '', hash: '' },
+    navigator: { language: 'zh-CN' },
+    innerWidth: 1280,
+    innerHeight: 820,
+    getComputedStyle: (el) => el.computedStyle || { display: 'block', visibility: 'visible', overflowY: 'auto' },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    addEventListener: (t, fn) => {
+      if (!winListeners.has(t)) winListeners.set(t, []);
+      winListeners.get(t).push(fn);
+    },
+    removeEventListener: (t, fn) => {
+      const arr = winListeners.get(t);
+      if (!arr) return;
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    },
+    dispatch: (t, ev) => {
+      for (const fn of [...(winListeners.get(t) || [])]) fn(ev);
+    },
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+  win.document = doc;
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
+    clearInterval: (id) => { timers.delete(id); clearInterval(id); },
+    console,
+  };
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.dshOverlay, sandbox);
+
+  // #6 Drag floating trigger onto UPPER half / left edge of [data-composer-card] (y=680, x=430) — must snap cleanly!
+  const trigger = body.querySelector('[data-ag-nav-trigger="1"]');
+  assert.ok(trigger);
+  trigger._rect = { left: 460, top: 520, width: 74, height: 28, right: 534, bottom: 548 };
+  trigger.dispatch('pointerdown', { button: 0, pointerId: 1, clientX: 497, clientY: 534 });
+  win.dispatch('pointermove', { pointerId: 1, clientX: 497, clientY: 694 }); // top=680, centerY=694 (inside card upper half)
+  win.dispatch('pointerup', { pointerId: 1, clientX: 497, clientY: 694 });
+  assert.equal(trigger.parentElement, trailing, '拖回居中卡片上半区边缘应顺手磁吸停靠回底栏');
+
+  // #7 Push compacted current history and click pre-compact item -> triggers loadThrough(12) and locates restored DOM node!
+  const ctx = win.__agentFinderReadPageContext();
+  const updated = win.__agentFinderUpdate({
+    conversationId: ctx.conversationId,
+    projectHistory: {
+      status: 'ok',
+      revision: 'r1',
+      projectLabel: 'demo',
+      items: [],
+      current: {
+        status: 'ok',
+        revision: 'c1',
+        itemCount: 2,
+        compactedCount: 1,
+        items: [
+          { id: 'pre-1', idx: 12, role: 'user', text: '压缩前第一条原始提问内容在这里', beforeCompact: true },
+          { id: 'cur-1', idx: 40, role: 'user', text: '最新一轮提问', beforeCompact: false },
+        ],
+      },
+    },
+  }, ctx.docToken);
+  assert.equal(updated, true, 'update should succeed');
+
+  const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
+  const wrap = modalHost.shadowRoot.querySelector('.nav-modal-wrap');
+  // Clear the 350ms post-drag click suppression guard (pointerup sets __agSuppressClickUntil)
+  await new Promise((r) => setTimeout(r, 420));
+  trigger.click();
+  const cards = modalHost.shadowRoot.querySelectorAll('.nav-item');
+  assert.equal(cards.length, 2, `应包含压缩前历史与当前 DOM 条目 (open=${wrap?.classList?.contains('is-open')}, conv=${ctx.conversationId}, tabs=${modalHost.shadowRoot.querySelectorAll('.nav-tab-btn').map(b => b.className).join('|')})`);
+  const locateBtn = cards[0].querySelector('.nav-act-btn') || cards[0];
+  locateBtn.click();
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(loadThroughSeqs, [12], '点击压缩前历史消息应通过 Fiber loadThrough(seq) 直跳加载');
+  assert.equal(modalHost.shadowRoot.querySelector('.nav-modal-wrap')?.classList?.contains('is-open'), false, '成功加载并定位压缩前消息后应关闭搜索弹窗');
+});

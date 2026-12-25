@@ -54,9 +54,9 @@
   const CODEX_SIDEBAR_IGNORE_SELECTOR =
     'aside, nav, [role="navigation"], [data-sidebar], [data-testid*="sidebar"], [data-slot*="sidebar"]';
   const CODEX_CONTENT_AREA_SELECTOR =
-    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], [data-message-author-role], article';
+    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], [data-message-author-role], article';
   const CODEX_MAIN_CONTAINER_SELECTOR =
-    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-chat-history], main';
+    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-chat-history], main';
   const CODEX_THREAD_ID_RE = /^[A-Za-z0-9._-]{4,128}$/;
 
   function loadPref(key) {
@@ -176,9 +176,15 @@
 
   function isInsideConversationContent(node) {
     if (!node || typeof node.closest !== 'function') return false;
+    if (
+      node.closest(CODEX_SIDEBAR_IGNORE_SELECTOR) ||
+      node.closest('[data-app-action-sidebar-thread-row], [data-sidebar-archive-thread-id]')
+    ) {
+      return false;
+    }
     if (node.closest(CODEX_CONTENT_AREA_SELECTOR)) return true;
     const mainEl = node.closest('main');
-    if (mainEl && !node.closest(CODEX_SIDEBAR_IGNORE_SELECTOR)) return true;
+    if (mainEl) return true;
     return false;
   }
 
@@ -226,6 +232,7 @@
 
   function isElVisible(el) {
     if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
+    const elIsContents = isDisplayContents(el);
     let cur = el;
     while (cur && cur.nodeType === 1) {
       if (cur.hidden === true || cur.hasAttribute?.('hidden')) return false;
@@ -250,6 +257,11 @@
       }
       cur = cur.parentElement;
     }
+
+    // `display: contents` elements have no box of their own (checkVisibility() returns false,
+    // offsetParent is null, getBoundingClientRect() is 0x0). Their visibility is governed by their
+    // own and ancestors' hidden/display/visibility state checked above.
+    if (elIsContents) return true;
 
     if (typeof el.checkVisibility === 'function') {
       try {
@@ -399,7 +411,12 @@
 
   function readActiveSidebarThreadId({ allowCollapsedFallback = false } = {}) {
     try {
-      const activeItems = safeQueryAll(document, '[data-app-action-sidebar-thread-active="true"]');
+      const primaryItems = safeQueryAll(document, '[data-app-action-sidebar-thread-active="true"]');
+      const selectedItems = safeQueryAll(document, '[data-app-action-sidebar-thread-selected="true"]');
+      const activeItems = [...primaryItems];
+      for (const el of selectedItems) {
+        if (!activeItems.includes(el)) activeItems.push(el);
+      }
       const collapsedCandidates = [];
       for (const el of activeItems) {
         if (!el || el.closest?.(UI_IGNORE_SELECTOR) || isInsideConversationContent(el)) continue;
@@ -837,25 +854,257 @@
   function getCodexSnapZoneRect(container, footer, { getEffectiveRect } = {}) {
     if (!container) return null;
     try {
-      let bestRow = null;
+      const rects = [];
+      const pushRect = (r) => {
+        if (!r) return;
+        const w = Number(r.width) || 0;
+        const h = Number(r.height) || 0;
+        if (w <= 0 || h <= 0) return;
+        const left = Number(r.left) || 0;
+        const top = Number(r.top) || 0;
+        const right = Number.isFinite(Number(r.right)) ? Number(r.right) : left + w;
+        const bottom = Number.isFinite(Number(r.bottom)) ? Number(r.bottom) : top + h;
+        rects.push({ left, top, right, bottom, width: right - left, height: bottom - top });
+      };
+
+      const composerRoot =
+        footer?.closest?.('[data-codex-composer-root]') ||
+        footer?.closest?.('[data-composer-footer-responsive]') ||
+        (footer?.matches?.('[data-composer-footer-responsive], [data-codex-composer-root]') ? footer : null) ||
+        container.closest?.('[data-composer-footer-responsive], [data-codex-composer-root]');
+      if (composerRoot && !isDisplayContents(composerRoot)) {
+        const r = composerRoot.getBoundingClientRect?.();
+        if (r && r.width > 0 && r.height > 0 && r.height <= 220) {
+          pushRect(r);
+        }
+      }
+
       let cur = container;
       while (cur && cur !== document.body && cur !== document.documentElement) {
         if (!isDisplayContents(cur) && isFlexRowBox(cur)) {
           const r = cur.getBoundingClientRect?.();
           if (r && r.width > 0 && r.height > 0 && r.height <= 72) {
-            bestRow = r;
+            pushRect(r);
           }
         }
         if (cur === footer) break;
         cur = cur.parentElement;
       }
-      if (bestRow) return bestRow;
-      if (typeof getEffectiveRect === 'function') {
-        return getEffectiveRect(container) || getEffectiveRect(footer);
+
+      if (rects.length > 0) {
+        const left = Math.min(...rects.map((x) => x.left));
+        const top = Math.min(...rects.map((x) => x.top));
+        const right = Math.max(...rects.map((x) => x.right));
+        const bottom = Math.max(...rects.map((x) => x.bottom));
+        return {
+          left,
+          top,
+          right,
+          bottom,
+          width: right - left,
+          height: bottom - top,
+          vertMargin: 48,
+          horizMargin: 96,
+        };
       }
-      return container.getBoundingClientRect?.() || null;
+      if (typeof getEffectiveRect === 'function') {
+        const eff = getEffectiveRect(container) || getEffectiveRect(footer);
+        return eff ? { ...eff, vertMargin: 48, horizMargin: 96 } : null;
+      }
+      const raw = container.getBoundingClientRect?.() || null;
+      return raw ? { ...raw, vertMargin: 48, horizMargin: 96 } : null;
     } catch {
       return null;
+    }
+  }
+
+  function resolveCurrentReactFiber(fiber) {
+    if (!fiber) return null;
+    try {
+      let root = fiber;
+      let hops = 0;
+      while (root && root.return && hops < 2000) {
+        root = root.return;
+        hops += 1;
+      }
+      if (root && root.stateNode && root.stateNode.current && root.stateNode.current !== root && fiber.alternate) {
+        return fiber.alternate;
+      }
+    } catch {}
+    return fiber;
+  }
+
+  function findCodexLoadEarlierFn(scroller = null) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const candidates = [];
+    if (scroller) {
+      candidates.push(scroller);
+      const innerTurn = scroller.querySelector?.('[data-virtualized-turn]');
+      if (innerTurn) candidates.push(innerTurn);
+    }
+    const selectors = [
+      '[data-virtualized-turn]',
+      '[data-mcp-app-scroll-host="true"]',
+      '[data-thread-find-target="conversation"]',
+    ];
+    for (const sel of selectors) {
+      try {
+        for (const el of document.querySelectorAll(sel)) {
+          if (!el || candidates.includes(el)) continue;
+          if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) continue;
+          candidates.push(el);
+        }
+      } catch {}
+    }
+    for (const node of candidates) {
+      try {
+        const fiberKey = Object.keys(node).find((k) => k.startsWith('__reactFiber'));
+        if (!fiberKey) continue;
+        let f = resolveCurrentReactFiber(node[fiberKey]);
+        for (let i = 0; i < 24 && f; i += 1) {
+          if (f.memoizedProps && typeof f.memoizedProps.loadEarlier === 'function') {
+            return f.memoizedProps.loadEarlier;
+          }
+          f = f.return;
+        }
+      } catch {}
+    }
+    return null;
+  }
+
+  function normalizeMatchText(raw) {
+    return String(raw || '')
+      .replace(/[`*_~>#\[\]]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function findCodexCollapsedDisclosureButton(row) {
+    if (!row || typeof row.closest !== 'function') return null;
+    const win =
+      row.closest('[data-turn-activity-window]') ||
+      row.closest('[data-history-section="disclosure"]')?.parentElement ||
+      null;
+    if (!win) return null;
+    let prev = win.previousElementSibling;
+    for (let i = 0; i < 3 && prev; i += 1) {
+      if (prev.tagName === 'BUTTON') return prev;
+      const innerBtn = prev.querySelector?.('button');
+      if (innerBtn) return innerBtn;
+      prev = prev.previousElementSibling;
+    }
+    return null;
+  }
+
+  async function revealCodexCollapsedItem(item, { scroller } = {}) {
+    if (!item || typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return false;
+    const targetRaw = item.text || item.rawText || item.snippet || item.preview || '';
+    const normTarget = normalizeMatchText(targetRaw);
+    if (normTarget.length < 4) return false;
+    const probe = normTarget.slice(0, Math.min(normTarget.length, 48));
+    const altProbe = normTarget.length > 24 ? normTarget.slice(0, 24) : '';
+    const scopes = scroller
+      ? [scroller]
+      : [
+          document.querySelector('[data-thread-find-target="conversation"]'),
+          document.querySelector('main'),
+          document,
+        ].filter(Boolean);
+    const seen = new Set();
+    let matchedRow = null;
+    for (const scope of scopes) {
+      let rows;
+      try {
+        rows = scope.querySelectorAll(
+          '[data-turn-activity-window][data-open="false"] [data-transcript-key], [data-history-section="disclosure"][data-open="false"] [data-transcript-key], [data-turn-transcript="collapsed"] [data-transcript-key]'
+        );
+      } catch {
+        continue;
+      }
+      for (const row of rows) {
+        if (!row || seen.has(row)) continue;
+        seen.add(row);
+        if (row.closest?.(UI_IGNORE_SELECTOR) || row.closest?.(NON_MAIN_COMPOSER_SELECTOR) || row.closest?.(CODEX_SECONDARY_PANEL_SELECTOR)) continue;
+        if (!isVisiblePageSurfaceAncestor(row)) continue;
+        const normRow = normalizeMatchText(row.textContent || '');
+        if (!normRow) continue;
+        if (normRow.includes(probe) || (altProbe && normRow.includes(altProbe))) {
+          matchedRow = row;
+          break;
+        }
+      }
+      if (matchedRow) break;
+    }
+    if (!matchedRow) return false;
+    const btn = findCodexCollapsedDisclosureButton(matchedRow);
+    if (!btn || typeof btn.click !== 'function') return false;
+    try {
+      btn.click();
+    } catch {
+      return false;
+    }
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    for (let i = 0; i < 8; i += 1) {
+      await wait(50);
+      const winAttr = matchedRow.closest?.('[data-turn-activity-window]')?.getAttribute?.('data-open');
+      const discAttr = matchedRow.closest?.('[data-history-section="disclosure"]')?.getAttribute?.('data-open');
+      if (winAttr === 'true' || discAttr === 'true') {
+        return true;
+      }
+      if (winAttr !== 'false' && discAttr !== 'false') {
+        const cs = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+          ? window.getComputedStyle(matchedRow)
+          : null;
+        if (cs && cs.display !== 'none') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async function loadCodexOlderToItem(item, { scroller } = {}) {
+    try {
+      if (await revealCodexCollapsedItem(item, { scroller })) {
+        return true;
+      }
+    } catch {}
+    const loadEarlier = findCodexLoadEarlierFn(scroller);
+    if (typeof loadEarlier !== 'function') return false;
+    try {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      let invoked = false;
+      const maxPages = 12;
+      for (let i = 0; i < maxPages; i += 1) {
+        if (scroller && Number(scroller.scrollTop) > 0) {
+          try {
+            scroller.scrollTop = 0;
+          } catch {}
+        }
+        const countScope = scroller || document;
+        const beforeCount = countScope.querySelectorAll?.('[data-virtualized-turn], [data-user-message-bubble], [data-markdown-text-style="assistant-message"]')?.length || 0;
+        let timer = null;
+        const result = await Promise.race([
+          Promise.resolve(loadEarlier()).finally(() => clearTimeout(timer)),
+          new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), 1800);
+          }),
+        ]);
+        invoked = true;
+        if (result === 'stop' || result === 'timeout') break;
+        await wait(120);
+        try {
+          if (await revealCodexCollapsedItem(item, { scroller })) {
+            return true;
+          }
+        } catch {}
+        const afterCount = countScope.querySelectorAll?.('[data-virtualized-turn], [data-user-message-bubble], [data-markdown-text-style="assistant-message"]')?.length || 0;
+        if (afterCount === beforeCount && i >= 2) break;
+      }
+      return invoked;
+    } catch {
+      return false;
     }
   }
 
@@ -1124,6 +1373,7 @@
     findComposerFooter: findCodexComposerFooter,
     resolveDockContainer: resolveCodexDockContainer,
     getSnapZoneRect: getCodexSnapZoneRect,
+    loadOlderToItem: loadCodexOlderToItem,
     collectMessageElements: collectCodexMessageElements,
     getActiveScrollHost: findActiveCodexScrollHost,
     openConversation: openCodexConversation,
@@ -1217,8 +1467,11 @@
           'style',
           'class',
           'hidden',
+          'aria-current',
+          'data-thread-id',
           'data-app-shell-active-page',
           'data-app-action-sidebar-thread-active',
+          'data-app-action-sidebar-thread-selected',
         ],
       });
     }
