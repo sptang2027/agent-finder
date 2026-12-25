@@ -49,16 +49,23 @@
     '[data-side-panel-composer], [data-testid="side-question-tab-content"], [data-testid="subagent-tab-composer"], [data-testid="voice-dock-composer"]';
   const UI_IGNORE_SELECTOR = '[data-ag-zh-ui="1"], [data-agent-finder-ui="1"], [data-agent-mark-ui="1"]';
   const RAW_HIDDEN_SELECTOR = '[data-agent-mark-raw-hidden="1"], [data-ag-annot-raw-hidden="1"]';
-  const DSH_FOOTER_SELECTORS = [
+  const DSH_FOOTER_SELECTORS = ['[data-composer-card]'];
+  const DSH_COMPOSER_DETECT_SELECTORS = [
+    '[data-composer-card]',
     '[data-slot="conversation.composer.dock"]',
     '[data-composer-seat]',
   ];
-  const DSH_CONV_ROOT_SELECTOR =
-    '[data-conversation-scroll], [data-conversation-content], [data-chat-history], [data-chat-flow], main';
+  const DSH_TOOLBAR_SLOT_SELECTOR =
+    '[data-slot="conversation.input.model"], [data-slot="conversation.input.right"], [data-slot="conversation.input.activity"], [data-slot="conversation.input.left"], [data-slot="conversation.input.permission"]';
+  const DSH_TRAILING_SLOT_SELECTOR =
+    '[data-slot="conversation.input.model"], [data-slot="conversation.input.right"], [data-slot="conversation.input.activity"]';
+  const DSH_CONV_ROOT_SELECTOR = '[data-conversation-content], [data-conversation-scroll], [data-chat-flow]';
   const DSH_SIDEBAR_IGNORE_SELECTOR =
     'aside, nav, [role="navigation"], [data-sidebar], [data-testid*="sidebar"], [data-slot*="sidebar"]';
   const DSH_CONTENT_AREA_SELECTOR =
-    '[data-conversation-scroll], [data-conversation-content], [data-chat-history], [data-chat-flow], [data-chat-turn], [data-chat-node-key], [data-text-interaction-source], [data-turn-transcript], [data-message-author-role], article';
+    '[data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-chat-turn], [data-chat-node-key], [data-message-bubble], [data-chat-group-part="response"], [data-text-interaction-source], [data-turn-transcript], [data-message-author-role], article';
+  const DSH_MSG_HINT_SELECTOR =
+    '[data-text-interaction-source], [data-message-bubble], [data-chat-group-part="response"], [data-chat-flow-kind], [data-chat-turn], [data-message-author-role]';
   const DSH_SESSION_ID_RE = /^[A-Za-z0-9._-]{4,128}$/;
   const NON_CONTAINER_TAGS = new Set([
     'BUTTON',
@@ -71,6 +78,7 @@
     'IMG',
     'LABEL',
     'FORM',
+    'TEMPLATE',
   ]);
 
   function loadPref(key) {
@@ -210,7 +218,13 @@
 
   function readSessionIdAttr(el) {
     if (!el) return null;
-    for (const attr of ['data-session-id', 'data-chat-session-id', 'data-conversation-id', 'data-thread-id']) {
+    for (const attr of [
+      'data-conversation-session',
+      'data-session-id',
+      'data-chat-session-id',
+      'data-conversation-id',
+      'data-thread-id',
+    ]) {
       const val = String(el.getAttribute?.(attr) || '').trim();
       if (isValidSessionId(val)) return val;
     }
@@ -250,19 +264,29 @@
       }
     } catch {}
 
-    // 2) Scoped strictly to main conversation content containers (never sidebar/nav or full-document query)
+    // 2) Scoped strictly to visible main conversation content containers (never sidebar/nav or hidden keep-alive tabs)
     try {
-      const containers = document.querySelectorAll?.(DSH_CONV_ROOT_SELECTOR) || [];
-      for (const container of containers) {
-        if (!container || isInSidebarOrIgnored(container)) continue;
+      const scopeSelectors = ['[data-conversation-content]', '[data-conversation-scroll]', '[data-chat-flow]', 'main'];
+      const prioritized = [];
+      const primary = findVisibleDshContainer(scopeSelectors);
+      if (primary) prioritized.push(primary);
+      for (const sel of scopeSelectors) {
+        const containers = Array.from(document.querySelectorAll?.(sel) || []).filter(
+          (c) => c && !isInSidebarOrIgnored(c) && isDshElVisible(c)
+        );
+        for (const container of containers) {
+          if (!prioritized.includes(container)) prioritized.push(container);
+        }
+      }
+      for (const container of prioritized) {
         const directId = readSessionIdAttr(container);
         if (directId) return directId;
         const nested =
           container.querySelectorAll?.(
-            '[data-session-id], [data-chat-session-id], [data-conversation-id], [data-thread-id]'
+            '[data-conversation-session], [data-session-id], [data-chat-session-id], [data-conversation-id], [data-thread-id]'
           ) || [];
         for (const el of nested) {
-          if (!el || isInSidebarOrIgnored(el)) continue;
+          if (!el || isInSidebarOrIgnored(el) || !isDshElVisible(el)) continue;
           const nestedId = readSessionIdAttr(el);
           if (nestedId) return nestedId;
         }
@@ -289,9 +313,70 @@
     return null;
   }
 
+  function hasDocumentLayout() {
+    try {
+      const bodyRect = document.body?.getBoundingClientRect?.();
+      if (bodyRect && (bodyRect.width > 0 || bodyRect.height > 0)) return true;
+      const htmlRect = document.documentElement?.getBoundingClientRect?.();
+      return Boolean(htmlRect && (htmlRect.width > 0 || htmlRect.height > 0));
+    } catch {
+      return false;
+    }
+  }
+
+  function isDisplayContents(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      const inlineDisp = String(el.style?.display || '').trim().toLowerCase();
+      if (inlineDisp === 'contents') return true;
+      const cls = String(el.className || '');
+      if (/\bcontents\b/.test(cls)) return true;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs?.display === 'contents') return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function isDshElVisible(el) {
+    if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden === true || cur.hasAttribute?.('hidden')) return false;
+      if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+      const inlineDisplay = String(cur.style?.display || '').trim().toLowerCase();
+      if (inlineDisplay === 'none') return false;
+      const inlineVis = String(cur.style?.visibility || '').trim().toLowerCase();
+      if (inlineVis === 'hidden' || inlineVis === 'collapse') return false;
+      const styleAttr = String(cur.getAttribute?.('style') || '');
+      if (styleAttr) {
+        if (/(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return false;
+        if (/(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\b/i.test(styleAttr)) return false;
+      }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) {
+            return false;
+          }
+        } catch {}
+      }
+      cur = cur.parentElement;
+    }
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        if (!el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  }
+
   function hasMainComposer() {
     try {
-      for (const sel of DSH_FOOTER_SELECTORS) {
+      for (const sel of DSH_COMPOSER_DETECT_SELECTORS) {
         const els = document.querySelectorAll?.(sel) || [];
         for (const el of els) {
           if (el && !el.closest?.(NON_MAIN_COMPOSER_SELECTOR) && !el.closest?.(UI_IGNORE_SELECTOR)) return true;
@@ -299,7 +384,7 @@
       }
       return Boolean(
         document.querySelector?.(
-          '[data-conversation-scroll], [data-conversation-content], [data-chat-history], [data-chat-flow], [data-chat-turn], main, textarea, [contenteditable="true"]'
+          '[data-conversation-content], [data-conversation-scroll], [data-chat-flow], [data-chat-turn], main, textarea, [contenteditable="true"]'
         )
       );
     } catch {
@@ -309,6 +394,7 @@
 
   function findDshComposerFooter({ isVisible, nonMainSelector }) {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const docHasLayout = hasDocumentLayout();
     let fallback = null;
     for (const sel of DSH_FOOTER_SELECTORS) {
       let candidates = [];
@@ -319,43 +405,130 @@
       }
       for (const el of candidates) {
         if (!el || el.closest?.(nonMainSelector) || el.closest?.(UI_IGNORE_SELECTOR)) continue;
+        if (!isDshElVisible(el)) continue;
         if (typeof isVisible === 'function' ? isVisible(el) : true) return el;
-        if (!fallback) fallback = el;
+        if (!docHasLayout && !fallback) fallback = el;
       }
     }
     return fallback;
   }
 
+  function findDshCardToolbarRow(card, { isPluginDockChild, getElementChildren, nonMainSelector }) {
+    if (!card) return null;
+    const kids = getElementChildren(card).filter((c) => {
+      if (!c || c.nodeType !== 1) return false;
+      if (isPluginDockChild?.(c)) return false;
+      if (c.closest?.(nonMainSelector) || c.closest?.(UI_IGNORE_SELECTOR)) return false;
+      const tag = String(c.tagName || '').toUpperCase();
+      if (NON_CONTAINER_TAGS.has(tag)) return false;
+      if (c.hasAttribute?.('data-composer-overlay') || c.hasAttribute?.('data-input-scroll')) return false;
+      if (c.getAttribute?.('data-slot') === 'conversation.input.attachments') return false;
+      if (isDisplayContents(c) || !isDshElVisible(c)) return false;
+      return true;
+    });
+
+    // 1) Direct child containing official DSH input toolbar slots (model / right / activity / left / permission)
+    for (const kid of kids) {
+      if (kid.querySelector?.(DSH_TOOLBAR_SLOT_SELECTOR)) return kid;
+    }
+
+    // 2) Direct child containing action buttons (and not the input editor scroll wrapper)
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      const kid = kids[i];
+      if (kid.querySelector?.('[data-composer-input], [role="textbox"], textarea, [contenteditable="true"]')) continue;
+      if (kid.querySelector?.('button')) return kid;
+    }
+
+    // 3) Direct flex-row child or CSS module *_row child
+    for (let i = kids.length - 1; i >= 0; i -= 1) {
+      const kid = kids[i];
+      if (/_row\b/.test(String(kid.className || ''))) return kid;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(kid);
+          if ((cs?.display === 'flex' || cs?.display === 'inline-flex') && cs?.flexDirection === 'row') {
+            return kid;
+          }
+        } catch {}
+      }
+    }
+
+    return card;
+  }
+
   function resolveDshDockContainer(footer, { isPluginDockChild, getElementChildren, nonMainSelector }) {
     if (!footer) return null;
     try {
-      const innerDock =
-        footer.matches?.('[data-slot="conversation.composer.dock"]')
-          ? footer.querySelector?.('[data-composer-seat]') || footer
-          : footer.querySelector?.('[data-slot="conversation.composer.dock"]') || footer;
-      const target =
-        innerDock && !innerDock.closest?.(nonMainSelector) && !innerDock.closest?.(UI_IGNORE_SELECTOR)
-          ? innerDock
-          : footer;
+      const card = footer.matches?.('[data-composer-card]')
+        ? footer
+        : footer.querySelector?.('[data-composer-card]') || footer;
+      if (!card || card.closest?.(nonMainSelector) || card.closest?.(UI_IGNORE_SELECTOR)) return null;
 
-      const explicitBar = target.querySelector?.(
+      const row = findDshCardToolbarRow(card, { isPluginDockChild, getElementChildren, nonMainSelector });
+      if (!row) return null;
+
+      const explicitBar = row.querySelector?.(
         '[data-composer-trailing-controls], [data-composer-actions], [data-composer-controls], [role="toolbar"]'
       );
-      if (explicitBar && !explicitBar.closest?.(nonMainSelector) && !explicitBar.closest?.(UI_IGNORE_SELECTOR)) {
+      if (
+        explicitBar &&
+        !isDisplayContents(explicitBar) &&
+        isDshElVisible(explicitBar) &&
+        !explicitBar.closest?.(nonMainSelector) &&
+        !explicitBar.closest?.(UI_IGNORE_SELECTOR)
+      ) {
         return explicitBar;
       }
 
-      const nativeKids = getElementChildren(target).filter((c) => !isPluginDockChild(c));
-      if (nativeKids.length >= 2) {
-        const last = nativeKids[nativeKids.length - 1];
-        const tag = String(last?.tagName || '').toUpperCase();
-        if (last && !NON_CONTAINER_TAGS.has(tag)) {
-          return last;
+      const rowKids = getElementChildren(row).filter((c) => {
+        if (!c || c.nodeType !== 1) return false;
+        if (isPluginDockChild?.(c)) return false;
+        const tag = String(c.tagName || '').toUpperCase();
+        if (NON_CONTAINER_TAGS.has(tag)) return false;
+        if (isDisplayContents(c) || !isDshElVisible(c)) return false;
+        return true;
+      });
+
+      // Prefer the right-side trailing controls group inside the card's bottom toolbar row (model / voice / send)
+      for (const kid of rowKids) {
+        if (kid.querySelector?.(DSH_TRAILING_SLOT_SELECTOR) || /_trailing\b/.test(String(kid.className || ''))) {
+          return kid;
         }
       }
-      return target;
+
+      if (rowKids.length >= 2) {
+        return rowKids[rowKids.length - 1];
+      }
+      return row;
     } catch {
       return footer;
+    }
+  }
+
+  function getDshSnapZoneRect(container, footer, { getEffectiveRect, isPluginDockChild, getElementChildren, nonMainSelector } = {}) {
+    if (!container) return null;
+    try {
+      const card =
+        footer?.matches?.('[data-composer-card]')
+          ? footer
+          : footer?.querySelector?.('[data-composer-card]') || container.closest?.('[data-composer-card]');
+      if (card) {
+        const row = findDshCardToolbarRow(card, {
+          isPluginDockChild,
+          getElementChildren: getElementChildren || ((el) => (el?.children ? Array.from(el.children) : [])),
+          nonMainSelector,
+        });
+        const rowRect = row?.getBoundingClientRect?.();
+        if (rowRect && rowRect.width > 0 && rowRect.height > 0) {
+          return rowRect;
+        }
+      }
+      if (typeof getEffectiveRect === 'function') {
+        return getEffectiveRect(container);
+      }
+      return container.getBoundingClientRect?.() || null;
+    } catch {
+      return null;
     }
   }
 
@@ -370,6 +543,11 @@
       val === 'tool-result' ||
       val === 'tool_call' ||
       val === 'tool_result' ||
+      val === 'turn-process' ||
+      val === 'turn_process' ||
+      val === 'turn-tail' ||
+      val === 'turn_tail' ||
+      val === 'context' ||
       val === 'system' ||
       val === 'status' ||
       val === 'compact-checkpoint' ||
@@ -378,7 +556,11 @@
       val.includes('tool-call') ||
       val.includes('tool_call') ||
       val.includes('tool-result') ||
-      val.includes('tool_result')
+      val.includes('tool_result') ||
+      val.includes('turn-process') ||
+      val.includes('turn_process') ||
+      val.includes('turn-tail') ||
+      val.includes('turn_tail')
     ) {
       return 'skip';
     }
@@ -399,6 +581,7 @@
       val === 'assistant' ||
       val === 'agent' ||
       val === 'model' ||
+      val === 'response' ||
       val.startsWith('assistant-') ||
       val.startsWith('assistant_') ||
       val.startsWith('assistant/') ||
@@ -415,6 +598,17 @@
 
   function inferRoleFromDshNode(el) {
     if (!el) return null;
+    if (el.getAttribute?.('data-turn-process-hidden') === 'true') return null;
+    if (el.getAttribute?.('data-step-process') === 'true') return null;
+
+    const groupPart = String(el.getAttribute?.('data-chat-group-part') || '').trim().toLowerCase();
+    if (groupPart) {
+      if (groupPart === 'reasoning' || groupPart === 'thinking' || classifyRoleToken(groupPart) === 'skip') {
+        return null;
+      }
+      if (groupPart === 'response') return 'assistant';
+    }
+
     const directAttrs = [
       'data-chat-flow-kind',
       'data-text-interaction-source',
@@ -437,8 +631,10 @@
       if (/(?:^|[:/_-])(?:assistant|agent)(?:$|[:/_-])/.test(nodeKey)) return 'assistant';
     }
 
-    // Walk up to enclosing flow / turn / node-key wrapper when leaf carries a generic value
-    const flowParent = el.parentElement?.closest?.('[data-chat-flow-kind], [data-chat-node-key], [data-chat-turn]');
+    // Walk up to enclosing group-part / flow / turn / node-key wrapper when leaf carries a generic value
+    const flowParent = el.parentElement?.closest?.(
+      '[data-chat-group-part], [data-chat-flow-kind], [data-chat-node-key], [data-chat-turn]'
+    );
     if (flowParent && flowParent !== el) {
       return inferRoleFromDshNode(flowParent);
     }
@@ -446,14 +642,175 @@
     return null;
   }
 
+  function findVisibleDshContainer(selectors) {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const docHasLayout = hasDocumentLayout();
+    for (const sel of selectors) {
+      let candidates = [];
+      try {
+        candidates = Array.from(document.querySelectorAll(sel));
+      } catch {
+        candidates = [];
+      }
+      const visible = candidates.filter((el) => el && !isInSidebarOrIgnored(el) && isDshElVisible(el));
+      if (visible.length === 0) continue;
+      if (visible.length === 1) return visible[0];
+
+      let best = visible[0];
+      let bestScore = -Infinity;
+      for (const el of visible) {
+        let score = 0;
+        if (!el.closest?.(NON_MAIN_COMPOSER_SELECTOR)) score += 200;
+        if (el.querySelector?.(DSH_MSG_HINT_SELECTOR)) score += 100;
+        if (docHasLayout && typeof el.getBoundingClientRect === 'function') {
+          try {
+            const r = el.getBoundingClientRect();
+            if (r && r.width > 0 && r.height > 0) {
+              score += 100 + Math.min(50, (r.width * r.height) / 50000);
+            }
+          } catch {}
+        }
+        if (score > bestScore) {
+          bestScore = score;
+          best = el;
+        }
+      }
+      return best;
+    }
+    return null;
+  }
+
+  function findActiveDshScrollHost() {
+    return findVisibleDshContainer(['[data-conversation-scroll]', '[data-conversation-content]', '[data-chat-flow]']);
+  }
+
+  function isExcludedProcessOrThinkingEl(node) {
+    if (!node || node.nodeType !== 1) return false;
+    if (node.getAttribute?.('data-turn-process-hidden') === 'true') return true;
+    if (node.getAttribute?.('data-step-process') === 'true') return true;
+    for (const attr of [
+      'data-chat-group-part',
+      'data-chat-flow-kind',
+      'data-text-interaction-source',
+      'data-chat-node-key',
+    ]) {
+      const val = node.getAttribute?.(attr);
+      if (val && classifyRoleToken(val) === 'skip') return true;
+    }
+    return false;
+  }
+
+  function containsExcludedProcessOrThinkingDescendant(root) {
+    if (!root || root.nodeType !== 1) return false;
+    const stack = root.children ? Array.from(root.children) : [];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      if (!cur || cur.nodeType !== 1) continue;
+      if (cur.matches?.(UI_IGNORE_SELECTOR) || cur.matches?.(RAW_HIDDEN_SELECTOR)) continue;
+      if (isExcludedProcessOrThinkingEl(cur)) return true;
+      if (cur.children && cur.children.length > 0) {
+        for (const ch of cur.children) stack.push(ch);
+      }
+    }
+    return false;
+  }
+
+  function hasVisibleContentNode(node) {
+    if (!node || node.nodeType !== 1 || !isDshElVisible(node)) return false;
+    const tag = String(node.tagName || '').toUpperCase();
+    if (tag === 'IMG' || tag === 'VIDEO' || tag === 'AUDIO') return true;
+    if (node.querySelector?.('img, video, audio')) return true;
+    return Boolean(String(node.innerText ?? node.textContent ?? '').trim());
+  }
+
+  function readDshElementText(el) {
+    if (!el || !containsExcludedProcessOrThinkingDescendant(el)) return null;
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node.nodeType === 3) {
+        const t = String(node.textContent || '').trim();
+        if (t) parts.push(t);
+        return;
+      }
+      if (node.nodeType !== 1) return;
+      if (node !== el) {
+        if (node.matches?.(UI_IGNORE_SELECTOR) || node.matches?.(RAW_HIDDEN_SELECTOR)) return;
+        if (isExcludedProcessOrThinkingEl(node)) return;
+        if (!isDshElVisible(node)) return;
+      }
+      const childNodes =
+        node.childNodes && typeof node.childNodes.length === 'number' ? Array.from(node.childNodes) : null;
+      if (childNodes && childNodes.length > 0) {
+        for (const child of childNodes) walk(child);
+        return;
+      }
+      const children = node.children ? Array.from(node.children) : [];
+      if (children.length > 0) {
+        for (const child of children) walk(child);
+        return;
+      }
+      const t = String(node.innerText ?? node.textContent ?? '').trim();
+      if (t) parts.push(t);
+    };
+    walk(el);
+    return parts.join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function extractAssistantBodyTargets(container) {
+    if (!container || container.nodeType !== 1) return [];
+    if (!containsExcludedProcessOrThinkingDescendant(container)) {
+      return [container];
+    }
+
+    const targets = [];
+    let hasDirectTextOnMixedParent = false;
+
+    const collectBody = (node) => {
+      if (!node || node.nodeType !== 1) return;
+      if (node !== container) {
+        if (node.matches?.(UI_IGNORE_SELECTOR) || node.matches?.(RAW_HIDDEN_SELECTOR)) return;
+        if (isExcludedProcessOrThinkingEl(node)) return;
+        if (!isDshElVisible(node)) return;
+        if (!containsExcludedProcessOrThinkingDescendant(node)) {
+          if (hasVisibleContentNode(node)) {
+            targets.push(node);
+          }
+          return;
+        }
+      }
+
+      const childNodes =
+        node.childNodes && typeof node.childNodes.length === 'number' ? Array.from(node.childNodes) : null;
+      if (childNodes && childNodes.length > 0) {
+        for (const child of childNodes) {
+          if (child.nodeType === 3) {
+            if (String(child.textContent || '').trim()) {
+              hasDirectTextOnMixedParent = true;
+            }
+          } else if (child.nodeType === 1) {
+            collectBody(child);
+          }
+        }
+        return;
+      }
+
+      const children = node.children ? Array.from(node.children) : [];
+      for (const child of children) {
+        collectBody(child);
+      }
+    };
+
+    collectBody(container);
+    if (hasDirectTextOnMixedParent || targets.length > 1) return [container];
+    return targets;
+  }
+
   function hasExcludedFlowAncestor(el) {
     let cur = el;
     while (cur && cur.nodeType === 1) {
-      const kind = cur.getAttribute?.('data-chat-flow-kind');
-      if (kind && classifyRoleToken(kind) === 'skip') return true;
-      const src = cur.getAttribute?.('data-text-interaction-source');
-      if (src && classifyRoleToken(src) === 'skip') return true;
-      if (cur.matches?.('[data-chat-history], [data-conversation-content], [data-conversation-scroll]')) break;
+      if (isExcludedProcessOrThinkingEl(cur)) return true;
+      if (cur.matches?.('[data-conversation-content], [data-conversation-scroll], [data-chat-flow]')) break;
       cur = cur.parentElement;
     }
     return false;
@@ -461,11 +818,20 @@
 
   function collectDshMessageElements() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return [];
-    const scope =
-      document.querySelector?.('[data-chat-history]') ||
-      document.querySelector?.('[data-conversation-content]') ||
-      document.querySelector?.('[data-conversation-scroll]') ||
-      document;
+    const scopeSelectors = ['[data-conversation-content]', '[data-conversation-scroll]', '[data-chat-flow]'];
+    const visibleScope = findVisibleDshContainer(scopeSelectors);
+    let scope = visibleScope;
+    if (!scope) {
+      const hasAnyContainer = scopeSelectors.some((sel) => {
+        try {
+          return Array.from(document.querySelectorAll(sel)).some((el) => el && !isInSidebarOrIgnored(el));
+        } catch {
+          return false;
+        }
+      });
+      if (hasAnyContainer) return [];
+      scope = document;
+    }
 
     const entries = [];
     const seenEls = new Set();
@@ -477,7 +843,7 @@
       return false;
     };
 
-    const addBySelector = (selector, fixedRole = null) => {
+    const addBySelector = (selector, fixedRole = null, { skipIfOnlyExcludedProcess = false } = {}) => {
       let els = [];
       try {
         els = Array.from(scope.querySelectorAll(selector));
@@ -487,26 +853,38 @@
       for (const el of els) {
         if (!el || seenEls.has(el)) continue;
         if (el.closest?.(UI_IGNORE_SELECTOR) || el.closest?.(RAW_HIDDEN_SELECTOR)) continue;
+        if (!isDshElVisible(el)) continue;
         if (hasExcludedFlowAncestor(el)) continue;
         if (isNestedWithSeen(el)) continue;
         const role = fixedRole || inferRoleFromDshNode(el);
         if (role !== 'user' && role !== 'assistant') continue;
+        if (skipIfOnlyExcludedProcess && role === 'assistant') {
+          const targets = extractAssistantBodyTargets(el);
+          for (const target of targets) {
+            if (!target || seenEls.has(target) || isNestedWithSeen(target)) continue;
+            seenEls.add(target);
+            entries.push({ el: target, role });
+          }
+          continue;
+        }
         seenEls.add(el);
         entries.push({ el, role });
       }
     };
 
     // Priority 1: Leaf selectable message sources in DSH
-    addBySelector('[data-text-interaction-source]', null);
-    // Priority 2: Explicit flow-kind nodes not already covered by a leaf source
-    addBySelector('[data-chat-flow-kind]', null);
-    // Priority 3: Keyed chat nodes not already covered
-    addBySelector('[data-chat-node-key]', null);
-    // Priority 4: Turn wrappers not already covered
-    addBySelector('[data-chat-turn]', null);
-    // Priority 5: Generic role attribute fallback
-    addBySelector('[data-message-author-role="user"]', 'user');
-    addBySelector('[data-message-author-role="assistant"]', 'assistant');
+    addBySelector('[data-text-interaction-source]', null, { skipIfOnlyExcludedProcess: true });
+    // Priority 2: Explicit user bubble & assistant response containers not already covered above
+    addBySelector('[data-message-bubble], [data-chat-group-part="response"]', null, { skipIfOnlyExcludedProcess: true });
+    // Priority 3: Explicit flow-kind nodes not already covered (skip pure thinking/reasoning/process wrappers)
+    addBySelector('[data-chat-flow-kind]', null, { skipIfOnlyExcludedProcess: true });
+    // Priority 4: Keyed chat nodes not already covered
+    addBySelector('[data-chat-node-key]', null, { skipIfOnlyExcludedProcess: true });
+    // Priority 5: Turn wrappers not already covered
+    addBySelector('[data-chat-turn]', null, { skipIfOnlyExcludedProcess: true });
+    // Priority 6: Generic role attribute fallback
+    addBySelector('[data-message-author-role="user"]', 'user', { skipIfOnlyExcludedProcess: true });
+    addBySelector('[data-message-author-role="assistant"]', 'assistant', { skipIfOnlyExcludedProcess: true });
 
     if (entries.length > 1) {
       entries.sort((a, b) => {
@@ -560,7 +938,7 @@
     try {
       const candidates = Array.from(
         document.querySelectorAll?.(
-          'a[href], [data-session-id], [data-chat-session-id], [data-conversation-id], [data-thread-id], button[data-testid], [role="button"][data-session-id]'
+          'a[href], [data-conversation-session], [data-session-id], [data-chat-session-id], [data-conversation-id], [data-thread-id], button[data-testid], [role="button"][data-session-id]'
         ) || []
       );
       const sidebarCandidates = [];
@@ -583,6 +961,7 @@
 
       for (const node of [...sidebarCandidates, ...otherSafeCandidates]) {
         const href = String(node.getAttribute?.('href') || '');
+        const convSess = String(node.getAttribute?.('data-conversation-session') || '');
         const sid = String(node.getAttribute?.('data-session-id') || '');
         const csid = String(node.getAttribute?.('data-chat-session-id') || '');
         const cid = String(node.getAttribute?.('data-conversation-id') || '');
@@ -593,6 +972,7 @@
           continue;
         }
         const isDirectMatch =
+          convSess === convId ||
           sid === convId ||
           csid === convId ||
           cid === convId ||
@@ -704,15 +1084,26 @@
     extraRootAttrs: {
       'data-text-interaction-exclude': 'true',
     },
-    userMsgSelector: '[data-chat-flow-kind="user"], [data-chat-turn="user"], [data-text-interaction-source="user"]',
+    userMsgSelector:
+      '[data-chat-flow-kind="user"], [data-message-bubble], [data-chat-turn="user"], [data-text-interaction-source="user"]',
     aiMsgSelector:
-      '[data-chat-flow-kind="assistant"], [data-chat-turn="assistant"], [data-text-interaction-source="assistant"]',
+      '[data-chat-flow-kind="assistant"], [data-chat-flow-kind="assistant-step"], [data-chat-group-part="response"], [data-chat-turn="assistant"], [data-text-interaction-source="assistant"]',
     conversationRootSelector: DSH_CONV_ROOT_SELECTOR,
     nonMainComposerSelector: NON_MAIN_COMPOSER_SELECTOR,
     fallbackFloatWhenNoFooter: true,
+    extraTriggerCss: `
+      [data-composer-card] [data-ag-nav-trigger="1"]:not([data-ag-nav-floating="1"]) {
+        height: 28px;
+        margin: 0;
+      }
+    `,
     findComposerFooter: findDshComposerFooter,
     resolveDockContainer: resolveDshDockContainer,
+    getSnapZoneRect: getDshSnapZoneRect,
     collectMessageElements: collectDshMessageElements,
+    readElementText: readDshElementText,
+    isExcludedElement: hasExcludedFlowAncestor,
+    getActiveScrollHost: findActiveDshScrollHost,
     openConversation: openDshConversation,
   };
 
@@ -781,6 +1172,8 @@
       observer.observe(document.documentElement, {
         childList: true,
         subtree: true,
+        attributes: true,
+        attributeFilter: ['data-conversation-session', 'data-session-id', 'data-turn-process-hidden'],
       });
     }
 

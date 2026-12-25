@@ -143,12 +143,14 @@ export function createDesktopNavigatorController({
   let renderedLimit = PAGE_SIZE;
   let annotatingItemId = null;
   let annotatingDraft = '';
+  let stashedAnnotationDraft = null;
   let expandedItemId = null;
   let locatingItemId = null;
   let recordingShortcut = false;
   let hoveredNodeId = null;
   let activeUserIndex = 0;
   let lastConvId = '__default__';
+  let lastScrollHost = null;
 
   let currentMessages = []; // 完整会话条目（user + assistant，融合 DOM 与 SQLite 归档）
   let userNodes = []; // 时间轴用户提问节点
@@ -314,6 +316,17 @@ export function createDesktopNavigatorController({
     } catch {
       return false;
     }
+  }
+
+  function resolveActiveScrollHost() {
+    if (typeof hostAdapter?.getActiveScrollHost === 'function') {
+      try {
+        return hostAdapter.getActiveScrollHost() || null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
   }
 
   function resolveConversationId() {
@@ -512,10 +525,17 @@ export function createDesktopNavigatorController({
 
   function readElementText(el) {
     if (!el) return '';
-    const hiddenRaw = el.querySelector?.(RAW_HIDDEN_SELECTOR);
-    if (hiddenRaw) {
+    const hiddenRaws = el.querySelectorAll?.(RAW_HIDDEN_SELECTOR) || [];
+    for (const hiddenRaw of hiddenRaws) {
+      if (isHostExcludedNode(hiddenRaw)) continue;
       const rawText = String(hiddenRaw.textContent || '').replace(/\s+/g, ' ').trim();
       if (rawText) return rawText;
+    }
+    if (typeof hostAdapter?.readElementText === 'function') {
+      try {
+        const custom = hostAdapter.readElementText(el);
+        if (typeof custom === 'string') return custom.replace(/\s+/g, ' ').trim();
+      } catch {}
     }
     const inner = String(el.innerText ?? '').replace(/\s+/g, ' ').trim();
     if (inner) return inner;
@@ -583,6 +603,15 @@ export function createDesktopNavigatorController({
     return userCount <= 1 && aiCount === 0 ? parent : null;
   }
 
+  function isHostExcludedNode(node) {
+    if (!node || typeof hostAdapter?.isExcludedElement !== 'function') return false;
+    try {
+      return Boolean(hostAdapter.isExcludedElement(node));
+    } catch {
+      return false;
+    }
+  }
+
   function extractAttachmentsFromElement(el, role = 'assistant') {
     if (!el || typeof el.querySelectorAll !== 'function') return [];
     const seen = new Set();
@@ -602,6 +631,7 @@ export function createDesktopNavigatorController({
         const imgs = rootEl.querySelectorAll('img');
         for (const img of imgs) {
           if (img.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (isHostExcludedNode(img)) continue;
           if (isParentScope && (el.contains?.(img) || isInsideOtherMessage(img, el, rootEl))) continue;
           if (isDecorativeIconImg(img)) continue;
           const alt = img.getAttribute?.('alt')?.trim();
@@ -628,6 +658,7 @@ export function createDesktopNavigatorController({
         );
         for (const b of badges) {
           if (b.closest?.('[data-ag-zh-ui="1"]')) continue;
+          if (isHostExcludedNode(b)) continue;
           if (isParentScope && (el.contains?.(b) || isInsideOtherMessage(b, el, rootEl))) continue;
           const name =
             b.getAttribute?.('data-file-name') ||
@@ -670,6 +701,7 @@ export function createDesktopNavigatorController({
       const anchors = el?.querySelectorAll?.('a[href]') || [];
       for (const a of anchors) {
         if (a.closest?.('[data-ag-zh-ui="1"]')) continue;
+        if (isHostExcludedNode(a)) continue;
         const href = a.getAttribute?.('href') || '';
         if (/^https?:\/\//i.test(href)) {
           pushUrl(href);
@@ -1473,6 +1505,7 @@ export function createDesktopNavigatorController({
 
     try {
       const candidates = [
+        resolveActiveScrollHost(),
         document.querySelector?.(CONV_ROOT_SELECTOR),
         ...currentMessages.filter((m) => m.el && m.el.isConnected).slice(0, 3).map((m) => m.el),
       ].filter(Boolean);
@@ -1527,7 +1560,7 @@ export function createDesktopNavigatorController({
         }
       }
     }
-    const anchor = lastDomEl || document.querySelector?.(CONV_ROOT_SELECTOR) || null;
+    const anchor = lastDomEl || resolveActiveScrollHost() || document.querySelector?.(CONV_ROOT_SELECTOR) || null;
     const scroller = findChatScrollContainer(anchor);
     if (scroller) {
       const targetTop = Number(scroller.scrollHeight) || 0;
@@ -3673,6 +3706,7 @@ export function createDesktopNavigatorController({
         background: rgba(46, 56, 70, 0.92);
         color: #64D2FF;
       }
+      ${typeof hostAdapter?.extraTriggerCss === 'string' ? hostAdapter.extraTriggerCss : ''}
     `;
     document.head.appendChild(style);
     styleEl = style;
@@ -3889,15 +3923,78 @@ export function createDesktopNavigatorController({
     return footer;
   }
 
+  function isSkippableNativeAnchor(el) {
+    if (!el || el.nodeType !== 1) return true;
+    const tag = String(el.tagName || '').toUpperCase();
+    if (tag === 'TEMPLATE' || tag === 'STYLE' || tag === 'SCRIPT') return true;
+    if (tag === 'INPUT' && String(el.getAttribute?.('type') || '').toLowerCase() === 'file') return true;
+    if (el.hidden === true || el.style?.display === 'none') return true;
+    return false;
+  }
+
   function findNativeAnchor(container, pluginEls) {
     const kids = getElementChildren(container);
+    let fallback = null;
     for (const child of kids) {
       if (pluginEls.includes(child)) continue;
       if (isPluginDockChild(child)) continue;
       if (hasAttrSafe(child, 'data-ag-zh-ui')) continue;
       if (hasAttrSafe(child, FINDER_UI_ATTR)) continue;
       if (hasAttrSafe(child, TRIGGER_ATTR)) continue;
-      return child;
+      if (!isSkippableNativeAnchor(child)) return child;
+      if (!fallback) fallback = child;
+    }
+    return fallback;
+  }
+
+  function normalizeRectBox(rect) {
+    if (!rect) return null;
+    const w = Number(rect.width) || 0;
+    const h = Number(rect.height) || 0;
+    if (!(w > 0 && h > 0)) return null;
+    const left = Number(rect.left) || 0;
+    const top = Number(rect.top) || 0;
+    const right = Number.isFinite(Number(rect.right)) && Number(rect.right) > left ? Number(rect.right) : left + w;
+    const bottom = Number.isFinite(Number(rect.bottom)) && Number(rect.bottom) > top ? Number(rect.bottom) : top + h;
+    return { left, top, right, bottom, width: w, height: h };
+  }
+
+  function getEffectiveElementRect(el, { skipPlugins = true } = {}) {
+    if (!el || el.nodeType !== 1) return null;
+    const direct = normalizeRectBox(el.getBoundingClientRect?.());
+    if (direct) return direct;
+    const queue = getElementChildren(el);
+    let minLeft = Infinity;
+    let minTop = Infinity;
+    let maxRight = -Infinity;
+    let maxBottom = -Infinity;
+    let visited = 0;
+    while (queue.length > 0 && visited < 48) {
+      const cur = queue.shift();
+      visited += 1;
+      if (!cur || cur.nodeType !== 1) continue;
+      if (skipPlugins && isPluginDockChild(cur)) continue;
+      if (cur.hidden === true || cur.style?.display === 'none') continue;
+      const r = normalizeRectBox(cur.getBoundingClientRect?.());
+      if (r) {
+        if (r.left < minLeft) minLeft = r.left;
+        if (r.top < minTop) minTop = r.top;
+        if (r.right > maxRight) maxRight = r.right;
+        if (r.bottom > maxBottom) maxBottom = r.bottom;
+        continue;
+      }
+      const kids = getElementChildren(cur);
+      for (const k of kids) queue.push(k);
+    }
+    if (Number.isFinite(minLeft) && maxRight > minLeft && maxBottom > minTop) {
+      return {
+        left: minLeft,
+        top: minTop,
+        right: maxRight,
+        bottom: maxBottom,
+        width: maxRight - minLeft,
+        height: maxBottom - minTop,
+      };
     }
     return null;
   }
@@ -3951,7 +4048,7 @@ export function createDesktopNavigatorController({
     }
   }
 
-  function buildDockSlots(container, excludeId, dragWidth = 54) {
+  function buildDockSlots(container, excludeId, dragWidth = 54, footer = null) {
     if (!container) return null;
     const kids = getElementChildren(container);
     const widgetMap = new Map();
@@ -3992,6 +4089,22 @@ export function createDesktopNavigatorController({
           height: Number(rect.height),
         },
       });
+    }
+
+    let snapZoneRect = null;
+    if (typeof hostAdapter?.getSnapZoneRect === 'function') {
+      try {
+        snapZoneRect = normalizeRectBox(
+          hostAdapter.getSnapZoneRect(container, footer || findMainComposerFooter(), {
+            getEffectiveRect: getEffectiveElementRect,
+            isPluginDockChild,
+            getElementChildren,
+            nonMainSelector: NON_MAIN_COMPOSER_SELECTOR,
+          })
+        );
+      } catch {
+        snapZoneRect = null;
+      }
     }
 
     const anchorIds = visibleOthers.map((v) => v.id);
@@ -4035,18 +4148,28 @@ export function createDesktopNavigatorController({
           anchorIds,
         });
       }
-      return { slots, visibleOthers, groupLeft, groupRight, groupTop, groupBottom, centerY };
+      return {
+        slots,
+        visibleOthers,
+        groupLeft,
+        groupRight,
+        groupTop,
+        groupBottom,
+        snapLeft: snapZoneRect ? Math.min(groupLeft, snapZoneRect.left) : groupLeft,
+        snapRight: snapZoneRect ? Math.max(groupRight, snapZoneRect.right) : groupRight,
+        centerY,
+      };
     }
 
     const pluginEls = [...widgetMap.values()];
     if (triggerBtn) pluginEls.push(triggerBtn);
     const nativeAnchor = findNativeAnchor(container, pluginEls);
-    const anchorRect = nativeAnchor?.getBoundingClientRect?.();
-    const containerRect = container.getBoundingClientRect?.();
-    const refRect = anchorRect && anchorRect.width > 0 ? anchorRect : containerRect;
+    const anchorRect = getEffectiveElementRect(nativeAnchor);
+    const containerRect = getEffectiveElementRect(container);
+    const refRect = anchorRect || containerRect || snapZoneRect;
     if (!refRect || !(refRect.width > 0 || refRect.height > 0)) return null;
 
-    const hasAnchor = Boolean(anchorRect && anchorRect.width > 0);
+    const hasAnchor = Boolean(anchorRect);
     const refLeft = Number(refRect.left) || 0;
     const refTop = Number(refRect.top) || 0;
     const refHeight = Number(refRect.height) || 27;
@@ -4069,6 +4192,8 @@ export function createDesktopNavigatorController({
       groupRight: gapX,
       groupTop: slotTop,
       groupBottom: slotTop + refHeight,
+      snapLeft: snapZoneRect ? Math.min(gapX, snapZoneRect.left) : gapX,
+      snapRight: snapZoneRect ? Math.max(gapX, snapZoneRect.right) : gapX,
       centerY,
     };
   }
@@ -4330,16 +4455,22 @@ export function createDesktopNavigatorController({
       const dragCenterY = rawTop + height / 2;
       if (slotsInfo.visibleOthers.length > 0) {
         const nearVert = Math.abs(dragCenterY - slotsInfo.centerY) <= SNAP_VERT_THRESHOLD_PX;
+        const zoneLeft = Number.isFinite(slotsInfo.snapLeft) ? slotsInfo.snapLeft : slotsInfo.groupLeft;
+        const zoneRight = Number.isFinite(slotsInfo.snapRight) ? slotsInfo.snapRight : slotsInfo.groupRight;
         const nearHoriz =
-          dragCenterX >= slotsInfo.groupLeft - SNAP_HORIZ_MARGIN_PX &&
-          dragCenterX <= slotsInfo.groupRight + SNAP_HORIZ_MARGIN_PX;
+          dragCenterX >= zoneLeft - SNAP_HORIZ_MARGIN_PX &&
+          dragCenterX <= zoneRight + SNAP_HORIZ_MARGIN_PX;
         if (!nearVert || !nearHoriz) return null;
         return pickBestDockSlot(dragCenterX, slotsInfo);
       }
       const s0 = slotsInfo.slots[0];
+      const zoneLeft = Number.isFinite(slotsInfo.snapLeft) ? slotsInfo.snapLeft : s0.gapX;
+      const zoneRight = Number.isFinite(slotsInfo.snapRight) ? slotsInfo.snapRight : s0.gapX;
+      const horizPad = Math.max(SNAP_HORIZ_MARGIN_PX, width);
       if (
         Math.abs(dragCenterY - s0.centerY) <= SNAP_VERT_THRESHOLD_PX &&
-        Math.abs(dragCenterX - s0.gapX) <= Math.max(SNAP_HORIZ_MARGIN_PX, width)
+        dragCenterX >= zoneLeft - horizPad &&
+        dragCenterX <= zoneRight + horizPad
       ) {
         return s0;
       }
@@ -4384,8 +4515,9 @@ export function createDesktopNavigatorController({
       dragLeft = originLeft;
       dragTop = originTop;
 
-      const container = resolveDockContainer();
-      cachedDockSlots = container ? buildDockSlots(container, DOCK_ID_SELF, originWidth) : null;
+      const footer = findMainComposerFooter();
+      const container = resolveDockContainer(footer);
+      cachedDockSlots = container ? buildDockSlots(container, DOCK_ID_SELF, originWidth, footer) : null;
       if (startedDocked && cachedDockSlots) {
         const selfOrderIdx = dockOrder.indexOf(DOCK_ID_SELF);
         startedDockedSlotIdx = cachedDockSlots.visibleOthers.filter((v) => {
@@ -4481,8 +4613,9 @@ export function createDesktopNavigatorController({
         dragLeft = detached.left;
         dragTop = detached.top;
         btn.style.transform = `translate3d(${(dragLeft - originLeft).toFixed(1)}px, ${(dragTop - originTop).toFixed(1)}px, 0)`;
-        const freshContainer = resolveDockContainer();
-        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth) : null;
+        const freshFooter = findMainComposerFooter();
+        const freshContainer = resolveDockContainer(freshFooter);
+        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth, freshFooter) : null;
         return;
       }
 
@@ -4490,6 +4623,11 @@ export function createDesktopNavigatorController({
       const clamped = clampFloatingPosition(originLeft + dx, originTop + dy, originWidth, originHeight);
       dragLeft = clamped.left;
       dragTop = clamped.top;
+      if (!cachedDockSlots) {
+        const freshFooter = findMainComposerFooter();
+        const freshContainer = resolveDockContainer(freshFooter);
+        cachedDockSlots = freshContainer ? buildDockSlots(freshContainer, DOCK_ID_SELF, originWidth, freshFooter) : null;
+      }
       const snap = computeSnapSlotForFloating(dragLeft, dragTop, originWidth, originHeight, cachedDockSlots);
       if (suppressSnapUntilExit) {
         if (!snap) suppressSnapUntilExit = false;
@@ -5626,9 +5764,74 @@ export function createDesktopNavigatorController({
     else openTriggerMenu();
   }
 
-  function clearHistoryIfConversationChanged(nextConvId = resolveConversationId()) {
-    if (nextConvId === lastConvId) return false;
+  function isTransientFallbackConvId(id) {
+    const val = String(id || '').trim();
+    return !val || val === '__default__' || val.startsWith('dom-');
+  }
+
+  function clearHistoryIfConversationChanged(
+    nextConvId = resolveConversationId(),
+    nextScrollHost = resolveActiveScrollHost()
+  ) {
+    const prevConvId = lastConvId;
+    const convChanged = nextConvId !== prevConvId;
+    const prevScrollHost = lastScrollHost;
+    const hostChanged = nextScrollHost !== prevScrollHost;
+    if (!convChanged && !hostChanged) return false;
     lastConvId = nextConvId;
+    lastScrollHost = nextScrollHost;
+
+    // Same conversation with remounted/updated scroll host: refresh DOM references & UI
+    // without clearing history snapshots or in-progress annotation drafts.
+    if (!convChanged) {
+      lastRailRenderKey = '';
+      lastModalRenderKey = '';
+      if (mounted) {
+        collectCurrentMessages();
+        activeUserIndex = computeActiveUserIndex();
+        renderRail();
+        if (modalOpen && activeTab === 'current') {
+          renderFilters();
+          renderModalResults();
+        }
+      }
+      return false;
+    }
+
+    // Transitioning from a real conversation ID to a transient fallback ID
+    // (e.g. sidebar + scrollHost temporarily unmounted, or dom-* before real ID resolves):
+    // stash & hide the active annotation draft so it cannot leak to another conversation,
+    // and restore it immediately if the same real conversation ID returns.
+    const prevIsTransient = isTransientFallbackConvId(prevConvId);
+    const nextIsTransient = isTransientFallbackConvId(nextConvId);
+    if (!prevIsTransient && nextIsTransient) {
+      if (annotatingItemId) {
+        stashedAnnotationDraft = {
+          convId: prevConvId,
+          itemId: annotatingItemId,
+          draft: annotatingDraft,
+        };
+      }
+      annotatingItemId = null;
+      annotatingDraft = '';
+    } else if (prevIsTransient && nextIsTransient) {
+      annotatingItemId = null;
+      annotatingDraft = '';
+    } else if (prevIsTransient && !nextIsTransient) {
+      if (stashedAnnotationDraft && stashedAnnotationDraft.convId === nextConvId) {
+        annotatingItemId = stashedAnnotationDraft.itemId;
+        annotatingDraft = stashedAnnotationDraft.draft;
+      } else {
+        annotatingItemId = null;
+        annotatingDraft = '';
+      }
+      stashedAnnotationDraft = null;
+    } else {
+      stashedAnnotationDraft = null;
+      annotatingItemId = null;
+      annotatingDraft = '';
+    }
+
     lastRailRenderKey = '';
     lastModalRenderKey = '';
     lastModalFilterKey = '';
@@ -5637,8 +5840,6 @@ export function createDesktopNavigatorController({
     renderedLimit = PAGE_SIZE;
     expandedItemId = null;
     locatingItemId = null;
-    annotatingItemId = null;
-    annotatingDraft = '';
     currentMessages = [];
     userNodes = [];
     visibleResults = [];
@@ -5661,10 +5862,12 @@ export function createDesktopNavigatorController({
     };
     if (mounted) {
       collectCurrentMessages();
+      activeUserIndex = computeActiveUserIndex();
       renderRail();
     }
     updateHistoryMeta();
     if (modalOpen) {
+      renderFilters();
       renderModalResults();
     }
     return true;
@@ -6808,6 +7011,17 @@ export function createDesktopNavigatorController({
     });
   }
 
+  function onWindowFocus() {
+    if (!enabled || !mounted) return;
+    syncLayout();
+  }
+
+  function onVisibilityChange() {
+    if (!enabled || !mounted) return;
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    syncLayout();
+  }
+
   function onViewportResize() {
     if (!enabled || !mounted) return;
     syncLayout();
@@ -6822,7 +7036,7 @@ export function createDesktopNavigatorController({
     refreshTimer = setTimeout(() => {
       refreshTimer = null;
       if (!mounted) return;
-      clearHistoryIfConversationChanged(resolveConversationId());
+      clearHistoryIfConversationChanged(resolveConversationId(), resolveActiveScrollHost());
       mountFooterTrigger();
       collectCurrentMessages();
       activeUserIndex = computeActiveUserIndex();
@@ -6848,6 +7062,7 @@ export function createDesktopNavigatorController({
     activeTab = tab === 'history' ? 'history' : 'current';
     annotatingItemId = null;
     annotatingDraft = '';
+    stashedAnnotationDraft = null;
     expandedItemId = null;
     locatingItemId = null;
     selectedIdx = 0;
@@ -6872,6 +7087,7 @@ export function createDesktopNavigatorController({
     locatingItemId = null;
     annotatingItemId = null;
     annotatingDraft = '';
+    stashedAnnotationDraft = null;
     expandedItemId = null;
     recordingShortcut = false;
     lastModalScrollAt = 0;
@@ -6907,6 +7123,7 @@ export function createDesktopNavigatorController({
 
   function updateProjectHistory(payload) {
     if (!payload || typeof payload !== 'object') return false;
+    clearHistoryIfConversationChanged();
 
     // 同步当前会话的 SQLite 完整历史（含压缩前未渲染消息）
     if (payload.current && typeof payload.current === 'object') {
@@ -7022,14 +7239,16 @@ export function createDesktopNavigatorController({
     for (const m of mutations) {
       const target = m.target;
       if (target?.closest?.(`[data-ag-zh-ui="1"], [${FINDER_UI_ATTR}="1"]`)) continue;
-      if (m.type === 'childList') {
+      if (m.type === 'childList' || m.type === 'attributes') {
         relevant = true;
         break;
       }
     }
-    if (relevant) {
-      scheduleRefresh();
+    if (!relevant) return;
+    if (clearHistoryIfConversationChanged()) {
+      mountFooterTrigger();
     }
+    scheduleRefresh();
   }
 
   function setEnabled(next) {
@@ -7076,6 +7295,7 @@ export function createDesktopNavigatorController({
     floatingPos = parseStoredFloatingPos(loadTriggerPref(POS_STORAGE_KEY));
     dockOrder = loadInitialDockOrder();
     lastConvId = resolveConversationId();
+    lastScrollHost = resolveActiveScrollHost();
     mountDom();
     collectCurrentMessages();
     activeUserIndex = computeActiveUserIndex();
@@ -7083,6 +7303,8 @@ export function createDesktopNavigatorController({
 
     window.addEventListener?.('scroll', onViewportScroll, true);
     window.addEventListener?.('resize', onViewportResize);
+    window.addEventListener?.('focus', onWindowFocus);
+    document.addEventListener?.('visibilitychange', onVisibilityChange);
     document.addEventListener?.('keydown', onGlobalKeyDown, true);
     document.addEventListener?.('mousemove', onGlobalMouseMove, true);
     triggerMenuOutsideHandler = (e) => {
@@ -7191,6 +7413,8 @@ export function createDesktopNavigatorController({
     try {
       window.removeEventListener?.('scroll', onViewportScroll, true);
       window.removeEventListener?.('resize', onViewportResize);
+      window.removeEventListener?.('focus', onWindowFocus);
+      document.removeEventListener?.('visibilitychange', onVisibilityChange);
       document.removeEventListener?.('keydown', onGlobalKeyDown, true);
       document.removeEventListener?.('mousemove', onGlobalMouseMove, true);
       if (triggerMenuOutsideHandler) {
@@ -7312,6 +7536,11 @@ export function createDesktopNavigatorController({
     currentMessages = [];
     userNodes = [];
     visibleResults = [];
+    annotatingItemId = null;
+    annotatingDraft = '';
+    stashedAnnotationDraft = null;
+    lastConvId = '__default__';
+    lastScrollHost = null;
   }
 
   return {

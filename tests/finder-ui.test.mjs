@@ -4674,3 +4674,180 @@ test('检索按钮左右键彻底互斥、Ctrl+左键过滤与 🔍 | 检索 竖
     assert.equal(modalRoot.classList.contains('is-open'), false, '再次左键单击应关闭搜索弹窗');
   });
 });
+
+test('同会话滚动容器重挂保留 annotatingDraft 与历史快照，切换不同 conversationId 照常清空刷新', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-same-1' });
+  env.body.textContent = '';
+  let activeConvId = 'conv-same-1';
+
+  const makeScrollHost = (messages) => {
+    const host = env.doc.createElement('div');
+    host.setAttribute('data-testid', 'conversation-view');
+    for (const msg of messages) {
+      const el = env.doc.createElement('div');
+      el.setAttribute(
+        'data-testid',
+        msg.role === 'user' ? 'user-message-content' : 'planner-response-text'
+      );
+      el.textContent = msg.text;
+      host.appendChild(el);
+    }
+    return host;
+  };
+
+  let activeScrollHost = makeScrollHost([
+    { role: 'user', text: '同会话第一轮提问' },
+    { role: 'assistant', text: '同会话第一轮回答' },
+  ]);
+  env.body.appendChild(activeScrollHost);
+
+  const addedNotes = [];
+
+  await withNavigatorGlobals(env, async () => {
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      canAnnotate: () => true,
+      addToAnnotator: (payload) => {
+        addedNotes.push(payload);
+        return true;
+      },
+      getConversationId: () => activeConvId,
+      hostAdapter: {
+        getActiveScrollHost: () => activeScrollHost,
+      },
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+
+    // 推送项目历史与当前会话压缩前历史快照
+    ctrl.updateProjectHistory({
+      status: 'ready',
+      revision: 'hist-rev-1',
+      projectLabel: 'agent-finder',
+      itemCount: 1,
+      items: [
+        {
+          id: 'proj-item-1',
+          role: 'user',
+          text: '同项目历史记录条目',
+          convId: 'conv-other-99',
+          convTitle: '旧会话',
+        },
+      ],
+      current: {
+        status: 'ok',
+        revision: 'cur-rev-1',
+        itemCount: 1,
+        compactedCount: 1,
+        items: [
+          {
+            id: 'pre-compact-1',
+            idx: 0,
+            role: 'user',
+            text: '压缩前早期历史提问',
+            beforeCompact: true,
+          },
+        ],
+      },
+    });
+
+    const railShadow = env.body.querySelector('[data-ag-nav-rail="1"]').shadowRoot;
+    const modalShadow = env.body.querySelector('[data-ag-nav-modal="1"]').shadowRoot;
+
+    // 打开当前对话搜索浮层并进入某条消息的批注草稿编辑态
+    ctrl.openSearch('current');
+    const initialCards = modalShadow.querySelectorAll('.nav-item');
+    assert.equal(initialCards.length, 3, '应显示 1 条压缩前历史 + 2 条当前 DOM 消息');
+    assert.equal(ctrl.getHistoryRevision(), 'hist-rev-1');
+    assert.equal(ctrl.getCurrentHistoryRevision(), 'cur-rev-1');
+
+    // 点击「同会话第一轮提问」卡片上的「加批注」并输入草稿
+    const userCard = initialCards.find((c) => c.textContent.includes('同会话第一轮提问'));
+    assert.ok(userCard, '应找到目标用户卡片');
+    const annotBtn = userCard.querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('加批注'));
+    assert.ok(annotBtn, '应找到加批注按钮');
+    annotBtn.click();
+
+    const draftInput = modalShadow.querySelector('.nav-inline-input');
+    assert.ok(draftInput, '应渲染内联批注输入框');
+    draftInput.value = '还没写完的批注草稿-别丢';
+    draftInput.dispatchEvent({ type: 'input' });
+
+    // 场景 1：同会话下 activeScrollHost 重建（host1 -> host2），且新容器多出一条新提问
+    activeScrollHost.remove();
+    activeScrollHost = makeScrollHost([
+      { role: 'user', text: '同会话第一轮提问' },
+      { role: 'assistant', text: '同会话第一轮回答' },
+      { role: 'user', text: '同会话重挂后新增第二轮提问' },
+    ]);
+    env.body.appendChild(activeScrollHost);
+
+    ctrl.syncLayout();
+
+    // 验证：历史快照 100% 保留、annotatingDraft 100% 保留、时间轴与列表刷新到新 DOM
+    assert.equal(ctrl.getHistoryRevision(), 'hist-rev-1', '同会话重挂滚动容器不得清空项目历史 revision');
+    assert.equal(ctrl.getCurrentHistoryRevision(), 'cur-rev-1', '同会话重挂滚动容器不得清空当前会话历史 revision');
+    const remountedCards = modalShadow.querySelectorAll('.nav-item').map((c) => c.textContent);
+    assert.equal(remountedCards.length, 4, '应保留压缩前历史并采集重挂后新增的 DOM 消息');
+    assert.ok(remountedCards.some((txt) => txt.includes('压缩前早期历史提问')), '压缩前历史记录必须完整保留');
+    assert.ok(remountedCards.some((txt) => txt.includes('同会话重挂后新增第二轮提问')), '必须采集到新滚动容器内的消息');
+    assert.equal(railShadow.querySelectorAll('.nav-tick').length, 3, '时间轴刻度应刷新为 3 条用户提问');
+
+    const preservedInput = modalShadow.querySelector('.nav-inline-input');
+    assert.ok(preservedInput, '同会话重挂滚动容器不得关闭批注输入框');
+    assert.equal(preservedInput.value, '还没写完的批注草稿-别丢', '同会话重挂滚动容器必须完整保留 annotatingDraft');
+
+    // 场景 2：同会话下滚动容器短暂卸载再重挂（host2 -> null -> host3），仍完整保留历史与草稿
+    activeScrollHost.remove();
+    activeScrollHost = null;
+    ctrl.syncLayout();
+    assert.equal(ctrl.getHistoryRevision(), 'hist-rev-1');
+    assert.equal(ctrl.getCurrentHistoryRevision(), 'cur-rev-1');
+
+    activeScrollHost = makeScrollHost([
+      { role: 'user', text: '同会话第一轮提问' },
+      { role: 'assistant', text: '同会话第一轮回答' },
+      { role: 'user', text: '同会话重挂后新增第二轮提问' },
+    ]);
+    env.body.appendChild(activeScrollHost);
+    ctrl.syncLayout();
+
+    const preservedInputAfterNull = modalShadow.querySelector('.nav-inline-input');
+    assert.ok(preservedInputAfterNull, '短暂卸载再重挂后批注输入框应恢复');
+    assert.equal(preservedInputAfterNull.value, '还没写完的批注草稿-别丢', '短暂卸载再重挂后 annotatingDraft 仍需完整保留');
+
+    // 场景 2b：同会话短暂退化到临时 ID（conv-same-1 -> dom-1 -> __default__ -> conv-same-1）：
+    // 退化期间隐藏草稿防止串提交到其他会话，回到 conv-same-1 后立即恢复草稿！
+    activeConvId = 'dom-initial-1';
+    ctrl.syncLayout();
+    assert.equal(modalShadow.querySelector('.nav-inline-input'), null, '降级为临时 ID 期间不应暴露原会话草稿');
+    activeConvId = '__default__';
+    ctrl.syncLayout();
+    activeConvId = 'conv-same-1';
+    ctrl.syncLayout();
+    assert.equal(modalShadow.querySelector('.nav-inline-input')?.value, '还没写完的批注草稿-别丢');
+
+    // 场景 3：真实切换不同 conversationId（conv-same-1 -> conv-other-2），照常清空历史与草稿并刷新列表
+    activeConvId = 'conv-other-2';
+    activeScrollHost.remove();
+    activeScrollHost = makeScrollHost([
+      { role: 'user', text: '新会话 B 的全新提问' },
+      { role: 'assistant', text: '新会话 B 的全新回答' },
+    ]);
+    env.body.appendChild(activeScrollHost);
+
+    ctrl.syncLayout();
+
+    assert.equal(ctrl.getHistoryRevision(), '', '切换不同 conversationId 必须清空旧项目历史 revision');
+    assert.equal(ctrl.getCurrentHistoryRevision(), '', '切换不同 conversationId 必须清空旧会话历史 revision');
+    assert.equal(modalShadow.querySelector('.nav-inline-input'), null, '切换不同 conversationId 必须清空并关闭旧会话批注草稿');
+    const switchedCards = modalShadow.querySelectorAll('.nav-item').map((c) => c.textContent);
+    assert.equal(switchedCards.length, 2, '切换会话后只应展示新会话 B 的 2 条消息');
+    assert.ok(switchedCards.some((txt) => txt.includes('新会话 B 的全新提问')));
+    assert.equal(switchedCards.join('\n').includes('同会话'), false, '不得残留旧会话 DOM 消息');
+    assert.equal(switchedCards.join('\n').includes('压缩前早期历史提问'), false, '不得残留旧会话压缩前历史');
+    assert.equal(railShadow.querySelectorAll('.nav-tick').length, 1, '切换会话后时间轴刻度应更新为新会话');
+  });
+});

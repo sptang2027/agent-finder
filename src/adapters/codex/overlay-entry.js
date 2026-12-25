@@ -54,9 +54,9 @@
   const CODEX_SIDEBAR_IGNORE_SELECTOR =
     'aside, nav, [role="navigation"], [data-sidebar], [data-testid*="sidebar"], [data-slot*="sidebar"]';
   const CODEX_CONTENT_AREA_SELECTOR =
-    '[data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], [data-message-author-role], article';
+    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], [data-message-author-role], article';
   const CODEX_MAIN_CONTAINER_SELECTOR =
-    '[data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-chat-history], main';
+    '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-chat-history], main';
   const CODEX_THREAD_ID_RE = /^[A-Za-z0-9._-]{4,128}$/;
 
   function loadPref(key) {
@@ -213,7 +213,383 @@
     return null;
   }
 
+  function hasDocumentLayout() {
+    try {
+      const bodyRect = document.body?.getBoundingClientRect?.();
+      if (bodyRect && (bodyRect.width > 0 || bodyRect.height > 0)) return true;
+      const htmlRect = document.documentElement?.getBoundingClientRect?.();
+      return Boolean(htmlRect && (htmlRect.width > 0 || htmlRect.height > 0));
+    } catch {
+      return false;
+    }
+  }
+
+  function isElVisible(el) {
+    if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden === true || cur.hasAttribute?.('hidden')) return false;
+      if (cur.getAttribute?.('aria-hidden') === 'true') return false;
+      const inlineDisplay = String(cur.style?.display || '').trim().toLowerCase();
+      if (inlineDisplay === 'none') return false;
+      const inlineVis = String(cur.style?.visibility || '').trim().toLowerCase();
+      if (inlineVis === 'hidden' || inlineVis === 'collapse') return false;
+      const styleAttr = String(cur.getAttribute?.('style') || '');
+      if (styleAttr) {
+        if (/(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return false;
+        if (/(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\b/i.test(styleAttr)) return false;
+      }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(cur);
+          if (cs) {
+            if (cs.display === 'none') return false;
+            if (cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+          }
+        } catch {}
+      }
+      cur = cur.parentElement;
+    }
+
+    if (typeof el.checkVisibility === 'function') {
+      try {
+        if (!el.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })) {
+          return false;
+        }
+      } catch {}
+    }
+
+    const docHasLayout = hasDocumentLayout();
+    if (
+      docHasLayout &&
+      'offsetParent' in el &&
+      el.offsetParent === null &&
+      el !== document.body &&
+      el !== document.documentElement
+    ) {
+      let isFixedOrContents = false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        try {
+          const cs = window.getComputedStyle(el);
+          isFixedOrContents = cs?.position === 'fixed' || cs?.display === 'contents';
+        } catch {}
+      }
+      if (!isFixedOrContents) return false;
+    }
+
+    if (docHasLayout && typeof el.getBoundingClientRect === 'function') {
+      try {
+        const rect = el.getBoundingClientRect();
+        if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+      } catch {}
+    }
+
+    return true;
+  }
+
+  function isVisiblePageSurfaceAncestor(el) {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.matches?.('[data-app-shell-page-surface="true"]') && !isElVisible(cur)) {
+        return false;
+      }
+      cur = cur.parentElement;
+    }
+    return true;
+  }
+
+  function isVisibleWithPositiveRect(el) {
+    if (!isElVisible(el)) return false;
+    if (typeof el.getBoundingClientRect === 'function') {
+      try {
+        const rect = el.getBoundingClientRect();
+        if (hasDocumentLayout() && (!rect || !(rect.width > 0 && rect.height > 0))) {
+          return false;
+        }
+      } catch {}
+    }
+    return true;
+  }
+
+  function safeQueryAll(root, selector) {
+    if (!root || typeof root.querySelectorAll !== 'function') return [];
+    try {
+      return Array.from(root.querySelectorAll(selector));
+    } catch {
+      return [];
+    }
+  }
+
+  function hashFallbackText(text) {
+    const s = String(text || '').replace(/\s+/g, ' ').trim();
+    let h = 2166136261;
+    const len = Math.min(s.length, 320);
+    for (let i = 0; i < len; i += 1) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${(h >>> 0).toString(36)}_${s.length}`;
+  }
+
+  function normalizeSidebarThreadId(raw) {
+    let val = String(raw || '').trim();
+    if (!val) return null;
+    if (/^local:/i.test(val)) {
+      val = val.slice(6).trim();
+    }
+    return isValidThreadId(val) ? val : null;
+  }
+
+  function readSidebarItemThreadId(el) {
+    if (!el) return null;
+    const archiveId =
+      normalizeSidebarThreadId(el.getAttribute?.('data-sidebar-archive-thread-id')) ||
+      normalizeSidebarThreadId(
+        el.querySelector?.('[data-sidebar-archive-thread-id]')?.getAttribute?.('data-sidebar-archive-thread-id')
+      ) ||
+      normalizeSidebarThreadId(
+        el.closest?.('[data-sidebar-archive-thread-id]')?.getAttribute?.('data-sidebar-archive-thread-id')
+      );
+    if (archiveId) return archiveId;
+
+    const actionId =
+      normalizeSidebarThreadId(el.getAttribute?.('data-app-action-sidebar-thread-id')) ||
+      normalizeSidebarThreadId(
+        el
+          .querySelector?.('[data-app-action-sidebar-thread-id]')
+          ?.getAttribute?.('data-app-action-sidebar-thread-id')
+      ) ||
+      normalizeSidebarThreadId(
+        el
+          .closest?.('[data-app-action-sidebar-thread-id]')
+          ?.getAttribute?.('data-app-action-sidebar-thread-id')
+      );
+    if (actionId) return actionId;
+
+    return readThreadIdAttr(el);
+  }
+
+  function isElementSelfHidden(el) {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden === true || el.hasAttribute?.('hidden')) return true;
+    if (el.getAttribute?.('aria-hidden') === 'true') return true;
+    const inlineDisplay = String(el.style?.display || '').trim().toLowerCase();
+    if (inlineDisplay === 'none') return true;
+    const inlineVis = String(el.style?.visibility || '').trim().toLowerCase();
+    if (inlineVis === 'hidden' || inlineVis === 'collapse') return true;
+    const styleAttr = String(el.getAttribute?.('style') || '');
+    if (styleAttr) {
+      if (/(?:^|;)\s*display\s*:\s*none\b/i.test(styleAttr)) return true;
+      if (/(?:^|;)\s*visibility\s*:\s*(?:hidden|collapse)\b/i.test(styleAttr)) return true;
+    }
+    return false;
+  }
+
+  function readVisibleActivePageAttr() {
+    try {
+      const mainEls = safeQueryAll(document, 'main[data-app-shell-main-surface]');
+      for (const mainEl of mainEls) {
+        if (!mainEl || !isElVisible(mainEl)) continue;
+        const activePage = String(mainEl.getAttribute?.('data-app-shell-active-page') || '').trim();
+        if (isValidThreadId(activePage)) return activePage;
+      }
+    } catch {}
+    return null;
+  }
+
+  function readActiveSidebarThreadId({ allowCollapsedFallback = false } = {}) {
+    try {
+      const activeItems = safeQueryAll(document, '[data-app-action-sidebar-thread-active="true"]');
+      const collapsedCandidates = [];
+      for (const el of activeItems) {
+        if (!el || el.closest?.(UI_IGNORE_SELECTOR) || isInsideConversationContent(el)) continue;
+        const id = readSidebarItemThreadId(el);
+        if (!id) continue;
+        if (isVisibleWithPositiveRect(el)) return id;
+
+        if (allowCollapsedFallback) {
+          const sidebarRoot = el.closest?.(CODEX_SIDEBAR_IGNORE_SELECTOR);
+          if (sidebarRoot && !isElVisible(sidebarRoot)) {
+            collapsedCandidates.push({ el, id });
+          }
+        }
+      }
+
+      if (allowCollapsedFallback && collapsedCandidates.length > 0) {
+        const activePage = readVisibleActivePageAttr();
+        if (activePage) {
+          const matchedPage = collapsedCandidates.find((c) => c.id === activePage);
+          if (matchedPage) return matchedPage.id;
+        }
+        const nonSelfHidden = collapsedCandidates.find((c) => !isElementSelfHidden(c.el));
+        return (nonSelfHidden || collapsedCandidates[0]).id;
+      }
+    } catch {}
+    return null;
+  }
+
+  const CODEX_SECONDARY_PANEL_SELECTOR =
+    '[role="dialog"], [data-side-panel], [data-testid*="side-panel"], [data-testid*="subagent"], [data-testid*="drawer"]';
+  const CODEX_MSG_HINT_SELECTOR =
+    '[data-user-message-bubble], [data-markdown-text-style="assistant-message"], [data-message-author-role], [data-turn-transcript], [data-transcript-key]';
+
+  function getActiveThreadHintId() {
+    try {
+      const fromPath = extractThreadIdFromPathLike(String(window.location?.pathname || ''));
+      if (fromPath) return fromPath;
+      const fromSearch = readThreadIdFromSearch(String(window.location?.search || ''));
+      if (fromSearch) return fromSearch;
+      const hashStr = String(window.location?.hash || '').replace(/^#/, '');
+      const fromHash = extractThreadIdFromPathLike(hashStr);
+      if (fromHash) return fromHash;
+    } catch {}
+    const fromSidebar = readActiveSidebarThreadId({ allowCollapsedFallback: false });
+    if (fromSidebar) return fromSidebar;
+    return readVisibleActivePageAttr();
+  }
+
+  function containerMatchesThreadId(el, activeId) {
+    if (!el || !activeId) return false;
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      for (const attr of ['data-thread-id', 'data-conversation-id', 'data-session-id', 'data-app-shell-page-id']) {
+        const val = String(cur.getAttribute?.(attr) || '').trim();
+        if (val && val === activeId) return true;
+      }
+      if (cur.matches?.('main[data-app-shell-main-surface]')) break;
+      cur = cur.parentElement;
+    }
+    try {
+      const nested = safeQueryAll(el, '[data-thread-id], [data-conversation-id], [data-session-id]');
+      for (const n of nested) {
+        if (readThreadIdAttr(n) === activeId) return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function pickPrimaryCodexContainer(candidates) {
+    if (!Array.isArray(candidates) || candidates.length === 0) return null;
+    if (candidates.length === 1) return candidates[0];
+
+    const activeId = getActiveThreadHintId();
+    const docHasLayout = hasDocumentLayout();
+    let activeFooterSurface = null;
+    try {
+      for (const sel of CODEX_FOOTER_SELECTORS) {
+        const footers = safeQueryAll(document, sel).filter(
+          (f) =>
+            f &&
+            !f.closest?.(NON_MAIN_COMPOSER_SELECTOR) &&
+            !f.closest?.(UI_IGNORE_SELECTOR) &&
+            isElVisible(f) &&
+            isVisiblePageSurfaceAncestor(f)
+        );
+        if (footers.length > 0) {
+          activeFooterSurface =
+            footers[0].closest?.('[data-app-shell-page-surface="true"], main[data-app-shell-main-surface], main') ||
+            footers[0].parentElement ||
+            null;
+          break;
+        }
+      }
+    } catch {}
+
+    let best = candidates[0];
+    let bestScore = -Infinity;
+    for (const el of candidates) {
+      let score = 0;
+      if (activeId && containerMatchesThreadId(el, activeId)) score += 1000;
+      const inSecondary = Boolean(
+        el.closest?.(NON_MAIN_COMPOSER_SELECTOR) || el.closest?.(CODEX_SECONDARY_PANEL_SELECTOR)
+      );
+      if (!inSecondary) score += 200;
+      if (el.closest?.('main[data-app-shell-main-surface]')) score += 120;
+      else if (el.closest?.('main')) score += 60;
+      if (
+        activeFooterSurface &&
+        (el === activeFooterSurface || activeFooterSurface.contains?.(el) || el.contains?.(activeFooterSurface))
+      ) {
+        score += 150;
+      }
+      if (el.querySelector?.(CODEX_MSG_HINT_SELECTOR)) score += 100;
+      if (docHasLayout && typeof el.getBoundingClientRect === 'function') {
+        try {
+          const r = el.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            score += Math.min(50, (r.width * r.height) / 50000);
+          }
+        } catch {}
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    return best;
+  }
+
+  function isInSecondaryCodexPanel(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    return Boolean(el.closest(NON_MAIN_COMPOSER_SELECTOR) || el.closest(CODEX_SECONDARY_PANEL_SELECTOR));
+  }
+
+  function findActiveCodexScrollHost() {
+    if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const hostSelectors = [
+      '[data-mcp-app-scroll-host="true"]',
+      '[data-app-shell-page-surface="true"]',
+      'main[data-app-shell-main-surface]',
+      '[data-turn-transcript]',
+      'main',
+    ];
+    for (const sel of hostSelectors) {
+      const allMatches = safeQueryAll(document, sel).filter(
+        (el) => el && !isInSidebarOrIgnored(el) && !isInSecondaryCodexPanel(el)
+      );
+      const visible = allMatches.filter((el) => isElVisible(el) && isVisiblePageSurfaceAncestor(el));
+      if (visible.length > 0) {
+        return pickPrimaryCodexContainer(visible);
+      }
+      if (sel === '[data-app-shell-page-surface="true"]' && allMatches.length > 0) {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  function getCodexMessageScopes() {
+    const visibleScrollHosts = safeQueryAll(document, '[data-mcp-app-scroll-host="true"]').filter(
+      (el) => !isInSidebarOrIgnored(el) && !isInSecondaryCodexPanel(el) && isElVisible(el) && isVisiblePageSurfaceAncestor(el)
+    );
+    if (visibleScrollHosts.length > 0) {
+      const primary = pickPrimaryCodexContainer(visibleScrollHosts);
+      return primary ? [primary] : [];
+    }
+
+    const allPageSurfaces = safeQueryAll(document, '[data-app-shell-page-surface="true"]').filter(
+      (el) => !isInSidebarOrIgnored(el) && !isInSecondaryCodexPanel(el)
+    );
+    if (allPageSurfaces.length > 0) {
+      const visibleSurfaces = allPageSurfaces.filter((el) => isElVisible(el) && isVisiblePageSurfaceAncestor(el));
+      const primary = pickPrimaryCodexContainer(visibleSurfaces);
+      return primary ? [primary] : [];
+    }
+
+    const visibleMainSurfaces = safeQueryAll(document, 'main[data-app-shell-main-surface]').filter(
+      (el) => !isInSidebarOrIgnored(el) && !isInSecondaryCodexPanel(el) && isElVisible(el) && isVisiblePageSurfaceAncestor(el)
+    );
+    if (visibleMainSurfaces.length > 0) {
+      const primary = pickPrimaryCodexContainer(visibleMainSurfaces);
+      return primary ? [primary] : [];
+    }
+
+    return [document];
+  }
+
   function resolveConversationId() {
+    const primaryHost = findActiveCodexScrollHost();
+
     // 1) Strictly prefer URL route (pathname / search / hash)
     try {
       const fromPath = extractThreadIdFromPathLike(String(window.location?.pathname || ''));
@@ -230,32 +606,73 @@
       }
     } catch {}
 
-    // 2) Scoped strictly to main conversation content containers (never sidebar/nav or full-document query)
+    // 2) Visible active sidebar thread item (Codex Desktop keeps location.href at app://-/index.html)
+    const activeSidebarId = readActiveSidebarThreadId({ allowCollapsedFallback: false });
+    if (activeSidebarId) return activeSidebarId;
+
+    // 3) Scoped strictly to VISIBLE main conversation content containers (never hidden keep-alive surfaces, secondary panels, or sidebar)
     try {
-      const containers = document.querySelectorAll?.(CODEX_MAIN_CONTAINER_SELECTOR) || [];
+      const containers = [];
+      if (primaryHost) {
+        containers.push(primaryHost);
+        const primarySurface = primaryHost.closest?.('[data-app-shell-page-surface="true"]');
+        if (primarySurface && !containers.includes(primarySurface)) {
+          containers.push(primarySurface);
+        }
+      }
+      for (const container of safeQueryAll(document, CODEX_MAIN_CONTAINER_SELECTOR)) {
+        if (!container || containers.includes(container)) continue;
+        containers.push(container);
+      }
       for (const container of containers) {
         if (!container || isInSidebarOrIgnored(container)) continue;
+        if (container.closest?.(NON_MAIN_COMPOSER_SELECTOR) || container.closest?.(CODEX_SECONDARY_PANEL_SELECTOR)) {
+          continue;
+        }
+        if (!isElVisible(container) || !isVisiblePageSurfaceAncestor(container)) continue;
         const directId = readThreadIdAttr(container);
         if (directId) return directId;
-        const nested =
-          container.querySelectorAll?.('[data-thread-id], [data-conversation-id], [data-session-id]') || [];
+        const nested = safeQueryAll(container, '[data-thread-id], [data-conversation-id], [data-session-id]');
         for (const el of nested) {
           if (!el || isInSidebarOrIgnored(el)) continue;
+          if (el.closest?.(NON_MAIN_COMPOSER_SELECTOR) || el.closest?.(CODEX_SECONDARY_PANEL_SELECTOR)) continue;
+          if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) continue;
           const nestedId = readThreadIdAttr(el);
           if (nestedId) return nestedId;
         }
       }
     } catch {}
 
-    // 3) Fallback only to explicitly active/current navigation item with safe internal href
+    // 4) Explicitly active/current navigation link with safe internal href
     try {
-      const activeLinks = document.querySelectorAll?.('a[aria-current="page"][href], [data-active="true"] a[href]') || [];
+      const activeLinks = safeQueryAll(document, 'a[aria-current="page"][href], [data-active="true"] a[href]');
       for (const a of activeLinks) {
         if (a.closest?.(UI_IGNORE_SELECTOR) || isInsideConversationContent(a)) continue;
+        if (!isVisibleWithPositiveRect(a)) continue;
         const href = String(a.getAttribute?.('href') || '');
         if (!isSafeInternalCodexHref(href)) continue;
         const fromHref = extractThreadIdFromPathLike(href);
         if (fromHref) return fromHref;
+      }
+    } catch {}
+
+    // 4.5) Collapsed sidebar fallback: when the sidebar container itself is hidden (display:none), still read its active item
+    const collapsedSidebarId = readActiveSidebarThreadId({ allowCollapsedFallback: true });
+    if (collapsedSidebarId) return collapsedSidebarId;
+
+    // 5) Fallback: document.title + first visible user bubble hash
+    try {
+      const visibleEntries = collectCodexMessageElements();
+      const firstUser = visibleEntries.find((entry) => entry.role === 'user');
+      if (firstUser?.el) {
+        const bubbleText = String(firstUser.el.innerText ?? firstUser.el.textContent ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        const title = String(document.title || '').trim();
+        if (bubbleText) {
+          const fallbackId = `dom-${hashFallbackText(`${title}\n${bubbleText}`)}`;
+          if (isValidThreadId(fallbackId)) return fallbackId;
+        }
       }
     } catch {}
 
@@ -272,7 +689,7 @@
       }
       return Boolean(
         document.querySelector?.(
-          '[data-turn-transcript], [data-transcript-key], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], main, textarea, [contenteditable="true"]'
+          '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-turn-transcript], [data-transcript-key], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], main, textarea, [contenteditable="true"]'
         )
       );
     } catch {
@@ -280,44 +697,165 @@
     }
   }
 
+  function isDisplayContents(el) {
+    if (!el || el.nodeType !== 1) return false;
+    try {
+      const inlineDisp = String(el.style?.display || '').trim().toLowerCase();
+      if (inlineDisp === 'contents') return true;
+      const cls = String(el.className || '');
+      if (/\bcontents\b/.test(cls)) return true;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs?.display === 'contents') return true;
+      }
+    } catch {}
+    return false;
+  }
+
+  function isFlexRowBox(el) {
+    if (!el || el.nodeType !== 1 || isDisplayContents(el)) return false;
+    try {
+      const cls = String(el.className || '');
+      if (/\bflex-row-reverse\b|\bflex-col\b/.test(cls)) return false;
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs) {
+          const isFlex = cs.display === 'flex' || cs.display === 'inline-flex';
+          if (isFlex) {
+            return cs.flexDirection !== 'column' && cs.flexDirection !== 'column-reverse' && cs.flexDirection !== 'row-reverse';
+          }
+          if (cs.display && cs.display !== 'block') return false;
+        }
+      }
+      if (/\bflex\b/.test(cls)) return true;
+    } catch {}
+    return false;
+  }
+
   function findCodexComposerFooter({ isVisible, nonMainSelector }) {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
+    const docHasLayout = hasDocumentLayout();
     let fallback = null;
     for (const sel of CODEX_FOOTER_SELECTORS) {
-      let candidates = [];
-      try {
-        candidates = Array.from(document.querySelectorAll(sel));
-      } catch {
-        candidates = [];
-      }
+      const candidates = safeQueryAll(document, sel);
       for (const el of candidates) {
         if (!el || el.closest?.(nonMainSelector) || el.closest?.(UI_IGNORE_SELECTOR)) continue;
-        if (typeof isVisible === 'function' ? isVisible(el) : true) return el;
-        if (!fallback) fallback = el;
+        if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) continue;
+        const visible = typeof isVisible === 'function' ? isVisible(el) : true;
+        if (visible) return el;
+        if (!docHasLayout && !fallback) fallback = el;
       }
     }
     return fallback;
   }
 
+  function findVisibleActionBoxInTrailing(trailing, { isPluginDockChild, nonMainSelector }) {
+    if (!trailing) return null;
+    const isEligibleBox = (el) => {
+      if (!el || el === trailing || el.nodeType !== 1) return false;
+      if (el.closest?.(nonMainSelector) || el.closest?.(UI_IGNORE_SELECTOR)) return false;
+      if (isPluginDockChild?.(el)) return false;
+      if (isDisplayContents(el)) return false;
+      if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) return false;
+      const tag = String(el.tagName || '').toUpperCase();
+      if (tag === 'BUTTON' || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SVG') return false;
+      return true;
+    };
+
+    // 1) Explicit Codex FooterActions container (e.g. FooterActions-YmzKe5 flex shrink-0 items-center ms-auto)
+    const explicitActions = safeQueryAll(trailing, '[class*="FooterActions"]');
+    for (const el of explicitActions) {
+      if (isEligibleBox(el)) return el;
+    }
+
+    // 2) Anchor from dictation/submit/trailing button and walk up to its outermost non-contents flex-row container inside trailing
+    const actionBtn =
+      safeQueryAll(trailing, '[data-dictation-button], button[type="submit"], button').filter(
+        (b) =>
+          b &&
+          !b.closest?.(nonMainSelector) &&
+          !b.closest?.(UI_IGNORE_SELECTOR) &&
+          !isPluginDockChild?.(b) &&
+          isElVisible(b)
+      ).pop() || null;
+    if (actionBtn) {
+      let best = null;
+      let cur = actionBtn.parentElement;
+      while (cur && cur !== trailing) {
+        if (isEligibleBox(cur) && isFlexRowBox(cur)) {
+          best = cur;
+        }
+        cur = cur.parentElement;
+      }
+      if (best) return best;
+    }
+
+    return null;
+  }
+
   function resolveCodexDockContainer(footer, { isPluginDockChild, getElementChildren, nonMainSelector }) {
     if (!footer) return null;
     try {
-      if (footer.matches?.('[data-composer-trailing-controls]')) return footer;
-      const trailing = footer.querySelector?.('[data-composer-trailing-controls]');
+      const trailing = footer.matches?.('[data-composer-trailing-controls]')
+        ? footer
+        : footer.querySelector?.('[data-composer-trailing-controls]');
       if (trailing && !trailing.closest?.(nonMainSelector) && !trailing.closest?.(UI_IGNORE_SELECTOR)) {
+        const actionBox = findVisibleActionBoxInTrailing(trailing, { isPluginDockChild, nonMainSelector });
+        if (actionBox) return actionBox;
+        if (!isDisplayContents(trailing)) return trailing;
+        // Fallback when trailing itself is display: contents and no inner action box exists: use visible parent toolbar row
+        const parentRow = trailing.parentElement;
+        if (
+          parentRow &&
+          !isDisplayContents(parentRow) &&
+          !parentRow.closest?.(nonMainSelector) &&
+          !parentRow.closest?.(UI_IGNORE_SELECTOR) &&
+          isElVisible(parentRow)
+        ) {
+          return parentRow;
+        }
         return trailing;
       }
       const responsive = footer.matches?.('[data-composer-footer-responsive]')
         ? footer
         : footer.querySelector?.('[data-composer-footer-responsive]');
       const target = responsive && !responsive.closest?.(nonMainSelector) ? responsive : footer;
-      const nativeKids = getElementChildren(target).filter((c) => !isPluginDockChild(c));
+      const actionBox = findVisibleActionBoxInTrailing(target, { isPluginDockChild, nonMainSelector });
+      if (actionBox) return actionBox;
+      const nativeKids = getElementChildren(target).filter(
+        (c) => !isPluginDockChild(c) && !isDisplayContents(c) && isElVisible(c)
+      );
       if (nativeKids.length >= 2) {
         return nativeKids[nativeKids.length - 1];
       }
       return target;
     } catch {
       return footer;
+    }
+  }
+
+  function getCodexSnapZoneRect(container, footer, { getEffectiveRect } = {}) {
+    if (!container) return null;
+    try {
+      let bestRow = null;
+      let cur = container;
+      while (cur && cur !== document.body && cur !== document.documentElement) {
+        if (!isDisplayContents(cur) && isFlexRowBox(cur)) {
+          const r = cur.getBoundingClientRect?.();
+          if (r && r.width > 0 && r.height > 0 && r.height <= 72) {
+            bestRow = r;
+          }
+        }
+        if (cur === footer) break;
+        cur = cur.parentElement;
+      }
+      if (bestRow) return bestRow;
+      if (typeof getEffectiveRect === 'function') {
+        return getEffectiveRect(container) || getEffectiveRect(footer);
+      }
+      return container.getBoundingClientRect?.() || null;
+    } catch {
+      return null;
     }
   }
 
@@ -341,6 +879,9 @@
 
   function collectCodexMessageElements() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return [];
+    const scopes = getCodexMessageScopes();
+    if (!scopes.length) return [];
+
     const entries = [];
     const seenEls = new Set();
 
@@ -352,20 +893,19 @@
     };
 
     const addBySelector = (selector, fixedRole = null) => {
-      let els = [];
-      try {
-        els = Array.from(document.querySelectorAll(selector));
-      } catch {
-        els = [];
-      }
-      for (const el of els) {
-        if (!el || seenEls.has(el)) continue;
-        if (el.closest?.(UI_IGNORE_SELECTOR) || el.closest?.(RAW_HIDDEN_SELECTOR)) continue;
-        if (isNestedWithSeen(el)) continue;
-        const role = fixedRole || inferRoleFromTranscriptNode(el);
-        if (!role) continue;
-        seenEls.add(el);
-        entries.push({ el, role });
+      for (const scope of scopes) {
+        const els = safeQueryAll(scope, selector);
+        for (const el of els) {
+          if (!el || seenEls.has(el)) continue;
+          if (el.closest?.(UI_IGNORE_SELECTOR) || el.closest?.(RAW_HIDDEN_SELECTOR)) continue;
+          if (el.closest?.(NON_MAIN_COMPOSER_SELECTOR) || el.closest?.(CODEX_SECONDARY_PANEL_SELECTOR)) continue;
+          if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) continue;
+          if (isNestedWithSeen(el)) continue;
+          const role = fixedRole || inferRoleFromTranscriptNode(el);
+          if (!role) continue;
+          seenEls.add(el);
+          entries.push({ el, role });
+        }
       }
     };
 
@@ -571,12 +1111,21 @@
     },
     userMsgSelector: '[data-user-message-bubble], [data-message-author-role="user"]',
     aiMsgSelector: '[data-markdown-text-style="assistant-message"], [data-message-author-role="assistant"]',
-    conversationRootSelector: '[data-turn-transcript], [data-transcript-key], main',
+    conversationRootSelector:
+      '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], main',
     nonMainComposerSelector: NON_MAIN_COMPOSER_SELECTOR,
     fallbackFloatWhenNoFooter: true,
+    extraTriggerCss: `
+      [data-composer-footer-responsive] [data-ag-nav-trigger="1"]:not([data-ag-nav-floating="1"]) {
+        height: 28px;
+        margin: 0 8px 0 0;
+      }
+    `,
     findComposerFooter: findCodexComposerFooter,
     resolveDockContainer: resolveCodexDockContainer,
+    getSnapZoneRect: getCodexSnapZoneRect,
     collectMessageElements: collectCodexMessageElements,
+    getActiveScrollHost: findActiveCodexScrollHost,
     openConversation: openCodexConversation,
   };
 
@@ -639,12 +1188,38 @@
     });
 
     if (typeof MutationObserver === 'function' && document.documentElement) {
+      let lastObservedConvId = resolveConversationId();
+      let lastObservedScrollHost = findActiveCodexScrollHost();
       observer = new MutationObserver((mutations) => {
+        if (!Array.isArray(mutations) || mutations.length === 0) return;
+        let hasExternalMutation = false;
+        for (const m of mutations) {
+          if (!m?.target?.closest?.(UI_IGNORE_SELECTOR)) {
+            hasExternalMutation = true;
+            break;
+          }
+        }
+        if (!hasExternalMutation) return;
+        const nextConvId = resolveConversationId();
+        const nextScrollHost = findActiveCodexScrollHost();
+        if (nextConvId !== lastObservedConvId || nextScrollHost !== lastObservedScrollHost) {
+          lastObservedConvId = nextConvId;
+          lastObservedScrollHost = nextScrollHost;
+          controller?.syncLayout?.();
+        }
         controller?.onDomMutations?.(mutations);
       });
       observer.observe(document.documentElement, {
         childList: true,
         subtree: true,
+        attributes: true,
+        attributeFilter: [
+          'style',
+          'class',
+          'hidden',
+          'data-app-shell-active-page',
+          'data-app-action-sidebar-thread-active',
+        ],
       });
     }
 

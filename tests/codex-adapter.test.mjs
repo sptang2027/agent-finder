@@ -1438,3 +1438,1292 @@ test('AgentFinderWatcher stops retrying quit for the same PID after quit-failed 
     'must stop requesting quit for PID 500 after quit-failed and only retry once a new PID 501 starts'
   );
 });
+
+test('Codex keep-alive page surface & sidebar active thread switch updates conversationId and Current Chat list immediately without leaking hidden threads', async (t) => {
+  const built = buildArtifacts();
+  const storage = new Map();
+  const timers = new Set();
+  const observerInstances = [];
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.nodeType = 1;
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.children = [];
+      this.parentElement = null;
+      this.isConnected = true;
+      this.listeners = new Map();
+      this._text = '';
+      this.value = '';
+      this._rect = null;
+      this.cls = new Set();
+      this.classList = {
+        add: (...a) => a.forEach((x) => x && this.cls.add(x)),
+        remove: (...a) => a.forEach((x) => this.cls.delete(x)),
+        toggle: (x, f) => {
+          const on = f === undefined ? !this.cls.has(x) : Boolean(f);
+          if (on) this.cls.add(x);
+          else this.cls.delete(x);
+          return on;
+        },
+        contains: (x) => this.cls.has(x),
+      };
+    }
+    get className() {
+      return [...this.cls].join(' ');
+    }
+    set className(v) {
+      this.cls = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    }
+    get textContent() {
+      if (this.children.length > 0 && !this._text) return this.children.map((c) => c.textContent).join('');
+      return this._text;
+    }
+    set textContent(v) {
+      this._text = String(v ?? '');
+      if (v === '') this.children = [];
+    }
+    get innerText() {
+      return this.textContent;
+    }
+    set innerHTML(v) {
+      this._text = String(v ?? '');
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    hasAttribute(k) {
+      return this.attrs.has(k);
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+    appendChild(c) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      }
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    matches(sel) {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (!s) return false;
+        const tagAttr = s.match(/^([a-z0-9]+)\[([^=\]]+)(?:=["']?([^"'\]]*)["']?)?\]$/i);
+        if (tagAttr) {
+          if (this.tagName !== tagAttr[1].toUpperCase()) return false;
+          if (tagAttr[3] === undefined) return this.attrs.has(tagAttr[2]);
+          return this.getAttribute(tagAttr[2]) === tagAttr[3];
+        }
+        if (/^(?:\[[^\]]+\]){2,}$/.test(s)) {
+          return (s.match(/\[[^\]]+\]/g) || []).every((chunk) => this.matches(chunk));
+        }
+        if (s.startsWith('[') && s.endsWith(']')) {
+          const inner = s.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq === -1) return this.attrs.has(inner);
+          const k = inner.slice(0, eq).trim();
+          const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+          return this.getAttribute(k) === v;
+        }
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        return this.tagName === s.toUpperCase();
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.matches(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    getBoundingClientRect() {
+      if (this._rect) return this._rect;
+      return { left: 100, top: 700, right: 600, bottom: 740, width: 500, height: 40 };
+    }
+    scrollIntoView() {}
+    focus() {}
+    click() {
+      for (const fn of [...(this.listeners.get('click') || [])]) {
+        fn({ type: 'click', target: this, preventDefault() {}, stopPropagation() {} });
+      }
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const arr = this.listeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    }
+    attachShadow() {
+      const sr = new MiniEl('shadow-root');
+      sr.host = this;
+      this.shadowRoot = sr;
+      return sr;
+    }
+  }
+
+  const html = new MiniEl('html');
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Sidebar with a hidden stale active item (rect=0) + Thread A (active) + Thread B (inactive)
+  const aside = new MiniEl('aside');
+  const hiddenStaleActive = new MiniEl('div');
+  hiddenStaleActive.setAttribute('data-app-action-sidebar-thread-active', 'true');
+  hiddenStaleActive.setAttribute('data-sidebar-archive-thread-id', 'thr-stale-hidden-000');
+  hiddenStaleActive._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  aside.appendChild(hiddenStaleActive);
+
+  const sidebarThreadA = new MiniEl('div');
+  sidebarThreadA.setAttribute('data-app-action-sidebar-thread-active', 'true');
+  sidebarThreadA.setAttribute('data-sidebar-archive-thread-id', 'thr-alpha-001');
+  sidebarThreadA.setAttribute('data-app-action-sidebar-thread-id', 'local:thr-alpha-001');
+  aside.appendChild(sidebarThreadA);
+
+  const sidebarThreadB = new MiniEl('div');
+  sidebarThreadB.setAttribute('data-app-action-sidebar-thread-id', 'local:thr-beta-002');
+  aside.appendChild(sidebarThreadB);
+  body.appendChild(aside);
+
+  // Main Codex shell with two keep-alive [data-app-shell-page-surface="true"] thread containers
+  const mainSurface = new MiniEl('main');
+  mainSurface.setAttribute('data-app-shell-main-surface', 'true');
+  mainSurface.setAttribute('data-app-shell-active-page', 'thr-alpha-001');
+  body.appendChild(mainSurface);
+
+  // Surface A (initially visible)
+  const surfaceA = new MiniEl('div');
+  surfaceA.setAttribute('data-app-shell-page-surface', 'true');
+  const scrollHostA = new MiniEl('div');
+  scrollHostA.setAttribute('data-mcp-app-scroll-host', 'true');
+  const userA = new MiniEl('div');
+  userA.setAttribute('data-user-message-bubble', '1');
+  userA.textContent = 'Alpha 线程用户提问';
+  const collapsedActivityA = new MiniEl('div');
+  collapsedActivityA.className = 'activityRow-collapsed';
+  collapsedActivityA.style.display = 'none';
+  const hiddenActivityMsg = new MiniEl('div');
+  hiddenActivityMsg.setAttribute('data-markdown-text-style', 'assistant-message');
+  hiddenActivityMsg.textContent = 'Alpha 折叠活动行不应出现';
+  collapsedActivityA.appendChild(hiddenActivityMsg);
+  const aiA = new MiniEl('div');
+  aiA.setAttribute('data-markdown-text-style', 'assistant-message');
+  aiA.textContent = 'Alpha 线程助手答复';
+  scrollHostA.appendChild(userA);
+  scrollHostA.appendChild(collapsedActivityA);
+  scrollHostA.appendChild(aiA);
+  surfaceA.appendChild(scrollHostA);
+  mainSurface.appendChild(surfaceA);
+
+  // Surface B (initially hidden keep-alive thread via display: none)
+  const surfaceB = new MiniEl('div');
+  surfaceB.setAttribute('data-app-shell-page-surface', 'true');
+  surfaceB.style.display = 'none';
+  surfaceB.setAttribute('style', 'display: none');
+  const scrollHostB = new MiniEl('div');
+  scrollHostB.setAttribute('data-mcp-app-scroll-host', 'true');
+  const userB = new MiniEl('div');
+  userB.setAttribute('data-user-message-bubble', '1');
+  userB.textContent = 'Beta 线程全新提问';
+  const aiB = new MiniEl('div');
+  aiB.setAttribute('data-markdown-text-style', 'assistant-message');
+  aiB.textContent = 'Beta 线程全新答复';
+  scrollHostB.appendChild(userB);
+  scrollHostB.appendChild(aiB);
+  surfaceB.appendChild(scrollHostB);
+  mainSurface.appendChild(surfaceB);
+
+  const winListeners = new Map();
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/index.html', search: '', hash: '' },
+    navigator: { language: 'zh-CN', clipboard: { writeText: async () => {} } },
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const idx = arr.indexOf(fn);
+      if (idx >= 0) arr.splice(idx, 1);
+    },
+    dispatchEvent(evt) {
+      for (const fn of [...(winListeners.get(evt?.type) || [])]) fn(evt);
+    },
+    matchMedia: () => ({ matches: false }),
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+
+  const doc = {
+    readyState: 'complete',
+    title: 'Codex',
+    documentElement: html,
+    head,
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (sel) => html.querySelector(sel),
+    querySelectorAll: (sel) => html.querySelectorAll(sel),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  win.document = doc;
+
+  class MockMutationObserver {
+    constructor(cb) {
+      this.cb = cb;
+      this.observed = null;
+      observerInstances.push(this);
+    }
+    observe(target, opts) {
+      this.observed = { target, opts };
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+    trigger(records) {
+      this.cb(records, this);
+    }
+  }
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.delete(id);
+      clearInterval(id);
+    },
+    MutationObserver: MockMutationObserver,
+    console,
+  };
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, sandbox);
+
+  // Verify MutationObserver watches attribute transitions for keep-alive surfaces & active sidebar thread
+  assert.equal(observerInstances.length, 1);
+  assert.equal(observerInstances[0].observed.opts.attributes, true);
+  for (const attr of [
+    'style',
+    'class',
+    'hidden',
+    'data-app-shell-active-page',
+    'data-app-action-sidebar-thread-active',
+  ]) {
+    assert.ok(observerInstances[0].observed.opts.attributeFilter.includes(attr), `must observe ${attr}`);
+  }
+
+  // 1) Initial Thread A: skips rect=0 hidden stale active item, resolves thr-alpha-001, filters Surface B & display:none activityRow
+  const ctxA = win.__agentFinderReadPageContext();
+  assert.equal(ctxA.conversationId, 'thr-alpha-001');
+
+  // Push merged pre-compact history for Thread A to ensure switching clears stale merged history cache
+  assert.equal(
+    win.__agentFinderUpdate(
+      {
+        conversationId: 'thr-alpha-001',
+        projectHistory: {
+          status: 'ok',
+          revision: 'rev-a-1',
+          projectLabel: 'agent-finder',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-a-1',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [
+              {
+                id: 'a-old-1',
+                idx: 0,
+                role: 'user',
+                text: 'Alpha 压缩前旧历史条目',
+                beforeCompact: true,
+              },
+            ],
+          },
+        },
+      },
+      ctxA.docToken
+    ),
+    true
+  );
+
+  const trigger = body.querySelector('[data-ag-nav-trigger="1"]');
+  const railHost = body.querySelector('[data-ag-nav-rail="1"]');
+  const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
+
+  win.__agentMarkBridge = { addExternalNote: () => true };
+  trigger.click();
+  const cardsA = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cardsA.length, 3, 'Thread A should show 1 pre-compact + 2 visible DOM messages');
+  assert.ok(cardsA.some((t) => t.includes('Alpha 压缩前旧历史条目')));
+  assert.ok(cardsA.some((t) => t.includes('Alpha 线程用户提问')));
+  assert.ok(cardsA.some((t) => t.includes('Alpha 线程助手答复')));
+  assert.equal(cardsA.join('\n').includes('Beta'), false, 'must NOT leak hidden Surface B messages');
+  assert.equal(cardsA.join('\n').includes('折叠活动行'), false, 'must NOT include display:none activityRow');
+
+  // 1b) Collapsing sidebar (display: none) while editing an annotation draft must keep stable thread ID, history & draft;
+  //     and remounting scrollHostA -> scrollHostA2 on the same thread must preserve history & draft!
+  const alphaCard = modalHost.shadowRoot
+    .querySelectorAll('.nav-item')
+    .find((c) => c.textContent.includes('Alpha 线程用户提问'));
+  const alphaAnnotBtn = alphaCard.querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('加批注'));
+  alphaAnnotBtn.click();
+  const alphaDraftInput = modalHost.shadowRoot.querySelector('.nav-inline-input');
+  assert.ok(alphaDraftInput, 'inline annotation input should open');
+  alphaDraftInput.value = '收起侧栏不丢批注草稿';
+  for (const fn of alphaDraftInput.listeners.get('input') || []) fn({ target: alphaDraftInput });
+
+  // Collapse sidebar via display: none
+  aside.style.display = 'none';
+  aside.setAttribute('style', 'display: none');
+  observerInstances[0].trigger([{ type: 'attributes', target: aside, attributeName: 'style' }]);
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-alpha-001', 'collapsing sidebar must keep stable thread ID');
+  assert.equal(win.__agentFinderReadPageContext().currentHistoryRevision, 'cur-a-1', 'collapsing sidebar must preserve pre-compact history');
+  assert.equal(
+    modalHost.shadowRoot.querySelector('.nav-inline-input')?.value,
+    '收起侧栏不丢批注草稿',
+    'collapsing sidebar must preserve uncommitted annotatingDraft'
+  );
+
+  // Remount scrollHostA -> scrollHostA2 while sidebar is collapsed (same conversationId) -> history & draft stay 100% intact
+  scrollHostA.remove();
+  const scrollHostA2 = new MiniEl('div');
+  scrollHostA2.setAttribute('data-mcp-app-scroll-host', 'true');
+  const userA2 = new MiniEl('div');
+  userA2.setAttribute('data-user-message-bubble', '1');
+  userA2.textContent = 'Alpha 线程用户提问';
+  const aiA2 = new MiniEl('div');
+  aiA2.setAttribute('data-markdown-text-style', 'assistant-message');
+  aiA2.textContent = 'Alpha 线程助手答复';
+  scrollHostA2.appendChild(userA2);
+  scrollHostA2.appendChild(aiA2);
+  surfaceA.appendChild(scrollHostA2);
+  observerInstances[0].trigger([{ type: 'childList', target: surfaceA }]);
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-alpha-001');
+  assert.equal(win.__agentFinderReadPageContext().currentHistoryRevision, 'cur-a-1');
+  assert.equal(
+    modalHost.shadowRoot.querySelector('.nav-inline-input')?.value,
+    '收起侧栏不丢批注草稿',
+    'remounting scroll host on the same conversation must preserve annotatingDraft'
+  );
+
+  // Restore sidebar
+  aside.style.display = '';
+  aside.removeAttribute('style');
+  observerInstances[0].trigger([{ type: 'attributes', target: aside, attributeName: 'style' }]);
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-alpha-001');
+  assert.equal(win.__agentFinderReadPageContext().currentHistoryRevision, 'cur-a-1');
+  assert.equal(modalHost.shadowRoot.querySelector('.nav-inline-input')?.value, '收起侧栏不丢批注草稿');
+
+  // Unmounting BOTH sidebar AND scrollHostA2 simultaneously, then restoring both on thr-alpha-001 ->
+  // draft is hidden during fallback (so it cannot leak/submit to another conversation), and immediately restored when thr-alpha-001 returns!
+  aside.remove();
+  scrollHostA2.remove();
+  observerInstances[0].trigger([{ type: 'childList', target: body }]);
+  assert.equal(
+    modalHost.shadowRoot.querySelector('.nav-inline-input'),
+    null,
+    'during fallback without real thread ID, Thread A draft must stay hidden so it cannot leak to another thread'
+  );
+  surfaceA.appendChild(scrollHostA2);
+  body.insertBefore(aside, mainSurface);
+  observerInstances[0].trigger([{ type: 'childList', target: body }]);
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-alpha-001');
+  assert.equal(
+    modalHost.shadowRoot.querySelector('.nav-inline-input')?.value,
+    '收起侧栏不丢批注草稿',
+    'restoring thr-alpha-001 after simultaneous sidebar + scrollHost unmount must restore uncommitted annotatingDraft'
+  );
+  assert.equal(
+    win.__agentFinderUpdate(
+      {
+        conversationId: 'thr-alpha-001',
+        projectHistory: {
+          status: 'ok',
+          revision: 'rev-a-1',
+          projectLabel: 'agent-finder',
+          itemCount: 0,
+          items: [],
+          current: {
+            status: 'ok',
+            revision: 'cur-a-1',
+            itemCount: 1,
+            compactedCount: 1,
+            items: [
+              {
+                id: 'a-old-1',
+                idx: 0,
+                role: 'user',
+                text: 'Alpha 压缩前旧历史条目',
+                beforeCompact: true,
+              },
+            ],
+          },
+        },
+      },
+      ctxA.docToken
+    ),
+    true
+  );
+
+  // 2) Switch to Thread B via attribute changes ONLY (location.href stays app://-/index.html) while modal stays OPEN
+  sidebarThreadA.removeAttribute('data-app-action-sidebar-thread-active');
+  sidebarThreadB.setAttribute('data-app-action-sidebar-thread-active', 'true');
+  surfaceA.style.display = 'none';
+  surfaceA.setAttribute('style', 'display: none');
+  surfaceB.style.display = '';
+  surfaceB.removeAttribute('style');
+  mainSurface.setAttribute('data-app-shell-active-page', 'thr-beta-002');
+
+  observerInstances[0].trigger([
+    { type: 'attributes', target: surfaceA, attributeName: 'style' },
+    { type: 'attributes', target: surfaceB, attributeName: 'style' },
+    { type: 'attributes', target: sidebarThreadB, attributeName: 'data-app-action-sidebar-thread-active' },
+  ]);
+
+  // Immediately switches conversationId (stripping local: prefix) and refreshes open Current Chat list + rail
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-beta-002');
+  assert.equal(win.__agentFinderReadPageContext().currentHistoryRevision, '');
+
+  const cardsB = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cardsB.length, 2, 'Thread B should immediately show only Beta messages');
+  assert.ok(cardsB.some((t) => t.includes('Beta 线程全新提问')));
+  assert.ok(cardsB.some((t) => t.includes('Beta 线程全新答复')));
+  assert.equal(cardsB.join('\n').includes('Alpha'), false, 'must NOT retain any Alpha DOM or pre-compact history');
+  assert.equal(railHost.shadowRoot.querySelectorAll('.nav-tick').length, 1);
+
+  // 3) Close modal, switch back to Thread A in background without MutationObserver, then re-open -> openSearch() syncs immediately
+  modalHost.shadowRoot.querySelector('.nav-close-btn').click();
+  sidebarThreadB.removeAttribute('data-app-action-sidebar-thread-active');
+  sidebarThreadA.setAttribute('data-app-action-sidebar-thread-active', 'true');
+  surfaceB.style.display = 'none';
+  surfaceB.setAttribute('style', 'display: none');
+  surfaceA.style.display = '';
+  surfaceA.removeAttribute('style');
+
+  trigger.click();
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-alpha-001');
+  const cardsBackA = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cardsBackA.length, 2, 'reopening search after background switch must immediately reflect Surface A');
+  assert.ok(cardsBackA.some((t) => t.includes('Alpha 线程用户提问')));
+  assert.equal(cardsBackA.join('\n').includes('Beta'), false);
+
+  // 4) Fallback conversationId (document.title + first visible user bubble hash) when sidebar active attrs are absent
+  sidebarThreadA.removeAttribute('data-app-action-sidebar-thread-active');
+  doc.title = 'Window Alpha Title';
+  const fallbackIdA = win.__agentFinderReadPageContext().conversationId;
+  assert.match(fallbackIdA, /^dom-[a-z0-9]+_\d+$/);
+
+  surfaceA.style.display = 'none';
+  surfaceA.setAttribute('style', 'display: none');
+  surfaceB.style.display = '';
+  surfaceB.removeAttribute('style');
+  doc.title = 'Window Beta Title';
+  win.dispatchEvent({ type: 'focus' });
+
+  const fallbackIdB = win.__agentFinderReadPageContext().conversationId;
+  assert.match(fallbackIdB, /^dom-[a-z0-9]+_\d+$/);
+  assert.notEqual(fallbackIdB, fallbackIdA, 'fallback ID must change across windows');
+  const cardsFallbackB = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cardsFallbackB.length, 2);
+  assert.ok(cardsFallbackB.some((t) => t.includes('Beta 线程全新提问')));
+});
+
+test('Codex visible composer inner footer dock, vertical detach, and magnetic snap-back (handling display:contents trailing controls & hidden keep-alive surfaces)', async (t) => {
+  const built = buildArtifacts();
+  const storage = new Map();
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.nodeType = 1;
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.computedStyle = {};
+      this.children = [];
+      this.parentElement = null;
+      this.isConnected = true;
+      this.listeners = new Map();
+      this._text = '';
+      this._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+      this.cls = new Set();
+      this.classList = {
+        add: (...a) => a.forEach((x) => x && this.cls.add(x)),
+        remove: (...a) => a.forEach((x) => this.cls.delete(x)),
+        toggle: (x, f) => {
+          const on = f === undefined ? !this.cls.has(x) : Boolean(f);
+          if (on) this.cls.add(x);
+          else this.cls.delete(x);
+          return on;
+        },
+        contains: (x) => this.cls.has(x),
+      };
+    }
+    get className() {
+      return [...this.cls].join(' ');
+    }
+    set className(v) {
+      this.cls = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    }
+    get textContent() {
+      if (this.children.length > 0 && !this._text) return this.children.map((c) => c.textContent).join('');
+      return this._text;
+    }
+    set textContent(v) {
+      this._text = String(v ?? '');
+      if (v === '') this.children = [];
+    }
+    get innerText() {
+      return this.textContent;
+    }
+    set innerHTML(v) {
+      this._text = String(v ?? '');
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      if (k === 'class') return this.className;
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    hasAttribute(k) {
+      return k === 'class' ? this.cls.size > 0 : this.attrs.has(k);
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+    appendChild(c) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      }
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    matches(sel) {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (!s) return false;
+        const subAttr = s.match(/^\[([^=\]*]+)\*=["']?([^"'\]]*)["']?\]$/i);
+        if (subAttr) {
+          return String(this.getAttribute(subAttr[1]) || '').includes(subAttr[2]);
+        }
+        const tagAttr = s.match(/^([a-z0-9]+)\[([^=\]]+)(?:=["']?([^"'\]]*)["']?)?\]$/i);
+        if (tagAttr) {
+          if (this.tagName !== tagAttr[1].toUpperCase()) return false;
+          if (tagAttr[3] === undefined) return this.hasAttribute(tagAttr[2]);
+          return this.getAttribute(tagAttr[2]) === tagAttr[3];
+        }
+        if (/^(?:\[[^\]]+\]){2,}$/.test(s)) {
+          return (s.match(/\[[^\]]+\]/g) || []).every((chunk) => this.matches(chunk));
+        }
+        if (s.startsWith('[') && s.endsWith(']')) {
+          const inner = s.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq === -1) return this.hasAttribute(inner);
+          const k = inner.slice(0, eq).trim();
+          const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+          return this.getAttribute(k) === v;
+        }
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        return this.tagName === s.toUpperCase();
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    attachShadow() {
+      this.shadowRoot = new MiniEl('shadow-root');
+      return this.shadowRoot;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    dispatchEvent(evt) {
+      const e = { stopPropagation() {}, preventDefault() {}, ...evt };
+      for (const fn of [...(this.listeners.get(e.type) || [])]) fn(e);
+    }
+    getBoundingClientRect() {
+      return this._rect;
+    }
+  }
+
+  const html = new MiniEl('html');
+  html._rect = { left: 0, top: 0, right: 1349, bottom: 849, width: 1349, height: 849 };
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  body._rect = { left: 0, top: 0, right: 1349, bottom: 849, width: 1349, height: 849 };
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Hidden keep-alive surface footer (must be skipped!)
+  const hiddenSurface = new MiniEl('div');
+  hiddenSurface.setAttribute('data-app-shell-page-surface', 'true');
+  hiddenSurface.style.display = 'none';
+  hiddenSurface.computedStyle = { display: 'none' };
+  const hiddenFooter = new MiniEl('div');
+  hiddenFooter.setAttribute('data-composer-footer-responsive', '');
+  hiddenFooter._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+  const hiddenActions = new MiniEl('div');
+  hiddenActions.className = 'FooterActions-hidden flex items-center';
+  hiddenFooter.appendChild(hiddenActions);
+  hiddenSurface.appendChild(hiddenFooter);
+  body.appendChild(hiddenSurface);
+
+  // Active visible Codex composer DOM matching live app://-/index.html
+  const activeSurface = new MiniEl('div');
+  activeSurface.setAttribute('data-app-shell-page-surface', 'true');
+  activeSurface._rect = { left: 325, top: 0, right: 1349, bottom: 849, width: 1024, height: 849 };
+
+  const footer = new MiniEl('div');
+  footer.className = 'ComposerLayoutFooter-_8IVRO MultilineFooter-Y3oPLm';
+  footer.setAttribute('data-composer-footer-responsive', '');
+  footer.computedStyle = { display: 'grid', flexDirection: 'row' };
+  footer._rect = { left: 469, top: 735, right: 1205, bottom: 833, width: 736, height: 98 };
+
+  const inputWrap = new MiniEl('div');
+  inputWrap.className = 'FooterInput-ZEeVOK';
+  inputWrap._rect = { left: 469, top: 735, right: 1205, bottom: 797, width: 736, height: 62 };
+
+  const toolbarRow = new MiniEl('div');
+  toolbarRow.className = 'flex min-w-0 items-center col-span-full row-start-2';
+  toolbarRow.computedStyle = { display: 'flex', flexDirection: 'row' };
+  toolbarRow._rect = { left: 477, top: 797, right: 1197, bottom: 825, width: 720, height: 28 };
+
+  const leadingControls = new MiniEl('div');
+  leadingControls.className = 'contents col-start-1 row-start-2';
+  leadingControls.setAttribute('data-composer-leading-controls', 'true');
+  leadingControls.computedStyle = { display: 'contents' };
+  leadingControls._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+
+  const trailingControls = new MiniEl('div');
+  trailingControls.className = 'contents col-start-3 row-start-2';
+  trailingControls.setAttribute('data-composer-trailing-controls', 'true');
+  trailingControls.computedStyle = { display: 'contents' };
+  trailingControls._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+
+  const innerContents = new MiniEl('div');
+  innerContents.className = 'contents';
+  innerContents.computedStyle = { display: 'contents' };
+  innerContents._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+
+  const modelPickerWrap = new MiniEl('span');
+  modelPickerWrap.className = 'relative flex flex-row-reverse items-center';
+  modelPickerWrap.computedStyle = { display: 'flex', flexDirection: 'row-reverse' };
+  modelPickerWrap._rect = { left: 869, top: 797, right: 1125, bottom: 825, width: 256, height: 28 };
+
+  const footerActions = new MiniEl('div');
+  footerActions.className = 'FooterActions-YmzKe5 flex shrink-0 items-center ms-auto';
+  footerActions.computedStyle = { display: 'flex', flexDirection: 'row' };
+  footerActions._rect = { left: 1125, top: 797, right: 1197, bottom: 825, width: 72, height: 28 };
+
+  const dictationWrap = new MiniEl('div');
+  dictationWrap.className = 'flex shrink-0 items-center';
+  dictationWrap.computedStyle = { display: 'flex', flexDirection: 'row' };
+  dictationWrap._rect = { left: 1133, top: 797, right: 1161, bottom: 825, width: 28, height: 28 };
+  const dictationBtn = new MiniEl('button');
+  dictationBtn.setAttribute('data-dictation-button', 'idle');
+  dictationBtn._rect = { left: 1133, top: 797, right: 1161, bottom: 825, width: 28, height: 28 };
+  dictationWrap.appendChild(dictationBtn);
+
+  const sendWrap = new MiniEl('div');
+  sendWrap.className = 'flex items-center ms-2';
+  sendWrap.computedStyle = { display: 'flex', flexDirection: 'row' };
+  sendWrap._rect = { left: 1169, top: 797, right: 1197, bottom: 825, width: 28, height: 28 };
+  const sendBtn = new MiniEl('button');
+  sendBtn._rect = { left: 1169, top: 797, right: 1197, bottom: 825, width: 28, height: 28 };
+  sendWrap.appendChild(sendBtn);
+
+  footerActions.appendChild(dictationWrap);
+  footerActions.appendChild(sendWrap);
+  innerContents.appendChild(modelPickerWrap);
+  innerContents.appendChild(footerActions);
+  trailingControls.appendChild(innerContents);
+  toolbarRow.appendChild(leadingControls);
+  toolbarRow.appendChild(trailingControls);
+  footer.appendChild(inputWrap);
+  footer.appendChild(toolbarRow);
+  activeSurface.appendChild(footer);
+  body.appendChild(activeSurface);
+
+  const winListeners = new Map();
+  const doc = {
+    readyState: 'complete',
+    documentElement: html,
+    head,
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/local/thr-snap-1', search: '', hash: '' },
+    navigator: { language: 'zh-CN' },
+    innerWidth: 1349,
+    innerHeight: 849,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    getComputedStyle: (el) => ({
+      display: el?.computedStyle?.display ?? el?.style?.display ?? 'block',
+      flexDirection: el?.computedStyle?.flexDirection ?? 'row',
+      visibility: el?.style?.visibility ?? 'visible',
+      backgroundColor: 'rgb(255, 255, 255)',
+    }),
+    addEventListener: (type, fn) => {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener: (type, fn) => winListeners.get(type)?.delete(fn),
+    dispatchEvent: (evt) => {
+      for (const fn of [...(winListeners.get(evt.type) || [])]) fn(evt);
+    },
+    requestAnimationFrame: (fn) => {
+      fn();
+      return 1;
+    },
+    cancelAnimationFrame: () => {},
+  };
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.delete(id);
+      clearInterval(id);
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    console,
+  };
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, sandbox);
+
+  // 1) Docks into visible FooterActions inside composer bottom bar (NOT hidden surface, NOT display:contents trailing wrapper)
+  const trigger = footerActions.querySelector('[data-ag-nav-trigger="1"]');
+  assert.ok(trigger, 'Codex trigger must dock inside visible FooterActions');
+  assert.equal(trigger.parentElement, footerActions);
+  assert.equal(trigger.getAttribute('data-ag-nav-floating'), null);
+  assert.equal(footerActions.children[0], trigger, 'trigger should sit cleanly before dictation & send buttons');
+  assert.equal(hiddenActions.querySelector('[data-ag-nav-trigger="1"]'), null, 'must never mount in hidden keep-alive footer');
+
+  // 2) Vertical drag > 26px detaches to floating on document.body
+  trigger._rect = { left: 1045, top: 797, right: 1121, bottom: 825, width: 76, height: 28 };
+  trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 1, clientX: 1083, clientY: 811 });
+  win.dispatchEvent({ type: 'pointermove', pointerId: 1, clientX: 1083, clientY: 600 });
+  assert.equal(trigger.parentElement, body, 'vertical pull should detach trigger to body');
+  assert.equal(trigger.getAttribute('data-ag-nav-floating'), '1');
+  assert.equal(storage.get('agentFinderDocked'), '0');
+  win.dispatchEvent({ type: 'pointerup', pointerId: 1, clientX: 1083, clientY: 600 });
+
+  // 3) Drag back onto Codex composer toolbar row (even at middle empty area x=930, y=808) -> indicator shows & snaps back into FooterActions!
+  const floatLeft = parseInt(trigger.style.left, 10);
+  const floatTop = parseInt(trigger.style.top, 10);
+  trigger._rect = {
+    left: floatLeft,
+    top: floatTop,
+    right: floatLeft + 76,
+    bottom: floatTop + 28,
+    width: 76,
+    height: 28,
+  };
+  trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 2, clientX: floatLeft + 38, clientY: floatTop + 14 });
+  win.dispatchEvent({ type: 'pointermove', pointerId: 2, clientX: 930, clientY: 811 });
+  const indicator = body.querySelector('[data-ag-nav-dock-indicator="1"]');
+  assert.ok(indicator && indicator.style.display === 'block', 'dragging over Codex composer toolbar row must show dock slot indicator');
+  win.dispatchEvent({ type: 'pointerup', pointerId: 2, clientX: 930, clientY: 811 });
+  assert.equal(trigger.parentElement, footerActions, 'releasing over Codex toolbar row must magnetically snap back into FooterActions');
+  assert.equal(trigger.getAttribute('data-ag-nav-floating'), null);
+  assert.equal(storage.get('agentFinderDocked'), '1');
+
+  // 4) With a sibling dock plugin (mark) in FooterActions, dragging back triggers neighbor shift preview & snaps cleanly
+  const markWidget = new MiniEl('button');
+  markWidget.setAttribute('data-agent-dock-id', 'mark');
+  markWidget._rect = { left: 1070, top: 797, right: 1125, bottom: 825, width: 55, height: 28 };
+  footerActions.insertBefore(markWidget, dictationWrap);
+
+  trigger._rect = { left: 990, top: 797, right: 1066, bottom: 825, width: 76, height: 28 };
+  trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 3, clientX: 1028, clientY: 811 });
+  win.dispatchEvent({ type: 'pointermove', pointerId: 3, clientX: 600, clientY: 500 });
+  win.dispatchEvent({ type: 'pointerup', pointerId: 3, clientX: 600, clientY: 500 });
+  assert.equal(trigger.parentElement, body);
+
+  const fLeft2 = parseInt(trigger.style.left, 10);
+  const fTop2 = parseInt(trigger.style.top, 10);
+  trigger._rect = { left: fLeft2, top: fTop2, right: fLeft2 + 76, bottom: fTop2 + 28, width: 76, height: 28 };
+  trigger.dispatchEvent({ type: 'pointerdown', button: 0, pointerId: 4, clientX: fLeft2 + 38, clientY: fTop2 + 14 });
+  win.dispatchEvent({ type: 'pointermove', pointerId: 4, clientX: 1126, clientY: 811 });
+  assert.equal(indicator.style.display, 'block');
+  assert.ok(String(markWidget.style.transform || '').includes('translate3d('), 'sibling widget must shift to preview snap slot');
+  win.dispatchEvent({ type: 'pointerup', pointerId: 4, clientX: 1126, clientY: 811 });
+  assert.equal(trigger.parentElement, footerActions);
+  assert.equal(markWidget.style.transform, '');
+  assert.equal(storage.get('agentFinderDocked'), '1');
+});
+
+test('Codex multiple visible scroll hosts collects ONLY the active main conversation container without mixing secondary panes', async (t) => {
+  const built = buildArtifacts();
+  const storage = new Map();
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.nodeType = 1;
+      this.tagName = String(tag).toUpperCase();
+      this.attrs = new Map();
+      this.style = {};
+      this.children = [];
+      this.parentElement = null;
+      this.isConnected = true;
+      this.listeners = new Map();
+      this._text = '';
+      this._rect = { left: 0, top: 0, right: 800, bottom: 600, width: 800, height: 600 };
+      this.cls = new Set();
+      this.classList = {
+        add: (...a) => a.forEach((x) => x && this.cls.add(x)),
+        remove: (...a) => a.forEach((x) => this.cls.delete(x)),
+        toggle: (x, f) => {
+          const on = f === undefined ? !this.cls.has(x) : Boolean(f);
+          if (on) this.cls.add(x);
+          else this.cls.delete(x);
+          return on;
+        },
+        contains: (x) => this.cls.has(x),
+      };
+    }
+    get className() {
+      return [...this.cls].join(' ');
+    }
+    set className(v) {
+      this.cls = new Set(String(v || '').split(/\s+/).filter(Boolean));
+    }
+    get textContent() {
+      if (this.children.length > 0 && !this._text) return this.children.map((c) => c.textContent).join('');
+      return this._text;
+    }
+    set textContent(v) {
+      this._text = String(v ?? '');
+      if (v === '') this.children = [];
+    }
+    get innerText() {
+      return this.textContent;
+    }
+    set innerHTML(v) {
+      this._text = String(v ?? '');
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+    }
+    getAttribute(k) {
+      if (k === 'class') return this.className;
+      return this.attrs.has(k) ? this.attrs.get(k) : null;
+    }
+    hasAttribute(k) {
+      return k === 'class' ? this.cls.size > 0 : this.attrs.has(k);
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+    }
+    appendChild(c) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      this.children.push(c);
+      return c;
+    }
+    insertBefore(c, ref) {
+      if (c.parentElement) c.remove();
+      c.parentElement = this;
+      c.isConnected = true;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, c);
+      else this.children.push(c);
+      return c;
+    }
+    remove() {
+      if (this.parentElement) {
+        const idx = this.parentElement.children.indexOf(this);
+        if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      }
+      this.parentElement = null;
+      this.isConnected = false;
+    }
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === this) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    }
+    matches(sel) {
+      return sel.split(',').some((raw) => {
+        const s = raw.trim();
+        if (!s) return false;
+        const subAttr = s.match(/^\[([^=\]*]+)\*=["']?([^"'\]]*)["']?\]$/i);
+        if (subAttr) {
+          return String(this.getAttribute(subAttr[1]) || '').includes(subAttr[2]);
+        }
+        const tagAttr = s.match(/^([a-z0-9]+)\[([^=\]]+)(?:=["']?([^"'\]]*)["']?)?\]$/i);
+        if (tagAttr) {
+          if (this.tagName !== tagAttr[1].toUpperCase()) return false;
+          if (tagAttr[3] === undefined) return this.hasAttribute(tagAttr[2]);
+          return this.getAttribute(tagAttr[2]) === tagAttr[3];
+        }
+        if (/^(?:\[[^\]]+\]){2,}$/.test(s)) {
+          return (s.match(/\[[^\]]+\]/g) || []).every((chunk) => this.matches(chunk));
+        }
+        if (s.startsWith('[') && s.endsWith(']')) {
+          const inner = s.slice(1, -1);
+          const eq = inner.indexOf('=');
+          if (eq === -1) return this.hasAttribute(inner);
+          const k = inner.slice(0, eq).trim();
+          const v = inner.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
+          return this.getAttribute(k) === v;
+        }
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1));
+        return this.tagName === s.toUpperCase();
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) {
+        if (cur.matches(sel)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const ch of node.children) {
+          if (ch.matches(sel)) out.push(ch);
+          walk(ch);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    }
+    attachShadow() {
+      this.shadowRoot = new MiniEl('shadow-root');
+      return this.shadowRoot;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type).add(fn);
+    }
+    removeEventListener(type, fn) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    click() {
+      for (const fn of [...(this.listeners.get('click') || [])]) fn({ stopPropagation() {}, preventDefault() {} });
+    }
+    getBoundingClientRect() {
+      return this._rect;
+    }
+  }
+
+  const html = new MiniEl('html');
+  html._rect = { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 };
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  body._rect = { left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800 };
+  html.appendChild(head);
+  html.appendChild(body);
+
+  // Visible secondary side-panel scroll host appearing FIRST in DOM order (must NOT be mixed in!)
+  const sidePanel = new MiniEl('div');
+  sidePanel.setAttribute('data-side-panel', 'true');
+  sidePanel._rect = { left: 920, top: 0, right: 1280, bottom: 800, width: 360, height: 800 };
+  const sideScrollHost = new MiniEl('div');
+  sideScrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  sideScrollHost.setAttribute('data-thread-id', 'thr-side-999');
+  sideScrollHost._rect = { left: 920, top: 40, right: 1280, bottom: 760, width: 360, height: 720 };
+  const sideUser = new MiniEl('div');
+  sideUser.setAttribute('data-user-message-bubble', '1');
+  sideUser.textContent = '侧栏辅助面板提问-不应混入';
+  sideScrollHost.appendChild(sideUser);
+  sidePanel.appendChild(sideScrollHost);
+  body.appendChild(sidePanel);
+
+  // Main surface with TWO visible scroll hosts (one auxiliary split pane + one active main thread with composer)
+  const mainSurface = new MiniEl('main');
+  mainSurface.setAttribute('data-app-shell-main-surface', 'true');
+  mainSurface.setAttribute('data-app-shell-active-page', 'thr-main-001');
+  mainSurface._rect = { left: 0, top: 0, right: 920, bottom: 800, width: 920, height: 800 };
+
+  const auxSurface = new MiniEl('div');
+  auxSurface.setAttribute('data-app-shell-page-surface', 'true');
+  auxSurface.setAttribute('data-thread-id', 'thr-aux-002');
+  auxSurface._rect = { left: 0, top: 0, right: 300, bottom: 800, width: 300, height: 800 };
+  const auxScrollHost = new MiniEl('div');
+  auxScrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  auxScrollHost._rect = { left: 0, top: 0, right: 300, bottom: 720, width: 300, height: 720 };
+  const auxUser = new MiniEl('div');
+  auxUser.setAttribute('data-user-message-bubble', '1');
+  auxUser.textContent = '非活动分屏容器提问-不应混入';
+  auxScrollHost.appendChild(auxUser);
+  auxSurface.appendChild(auxScrollHost);
+  mainSurface.appendChild(auxSurface);
+
+  const activeSurface = new MiniEl('div');
+  activeSurface.setAttribute('data-app-shell-page-surface', 'true');
+  activeSurface.setAttribute('data-thread-id', 'thr-main-001');
+  activeSurface._rect = { left: 300, top: 0, right: 920, bottom: 800, width: 620, height: 800 };
+  const mainScrollHost = new MiniEl('div');
+  mainScrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  mainScrollHost._rect = { left: 300, top: 0, right: 920, bottom: 720, width: 620, height: 720 };
+  const mainUser = new MiniEl('div');
+  mainUser.setAttribute('data-user-message-bubble', '1');
+  mainUser.textContent = '活动主对话容器用户提问';
+  const mainAi = new MiniEl('div');
+  mainAi.setAttribute('data-markdown-text-style', 'assistant-message');
+  mainAi.textContent = '活动主对话容器助手回答';
+  mainScrollHost.appendChild(mainUser);
+  mainScrollHost.appendChild(mainAi);
+  activeSurface.appendChild(mainScrollHost);
+
+  const mainFooter = new MiniEl('div');
+  mainFooter.setAttribute('data-composer-footer-responsive', '');
+  mainFooter._rect = { left: 320, top: 730, right: 900, bottom: 790, width: 580, height: 60 };
+  activeSurface.appendChild(mainFooter);
+  mainSurface.appendChild(activeSurface);
+  body.appendChild(mainSurface);
+
+  const doc = {
+    readyState: 'complete',
+    title: 'Codex',
+    documentElement: html,
+    head,
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/index.html', search: '', hash: '' },
+    navigator: { language: 'zh-CN' },
+    innerWidth: 1280,
+    innerHeight: 800,
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+  win.document = doc;
+
+  const sandbox = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms);
+      timers.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      timers.delete(id);
+      clearInterval(id);
+    },
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    console,
+  };
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, sandbox);
+
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-main-001');
+  const trigger = body.querySelector('[data-ag-nav-trigger="1"]');
+  const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
+  const railHost = body.querySelector('[data-ag-nav-rail="1"]');
+  trigger.click();
+
+  const cards = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cards.length, 2, '多可见滚动容器并存时，只能采集当前活动主对话容器内的 2 条消息');
+  assert.ok(cards.some((txt) => txt.includes('活动主对话容器用户提问')));
+  assert.ok(cards.some((txt) => txt.includes('活动主对话容器助手回答')));
+  assert.equal(cards.join('\n').includes('侧栏辅助面板提问'), false, '不得混入侧栏可见滚动容器消息');
+  assert.equal(cards.join('\n').includes('非活动分屏容器提问'), false, '不得混入非活动分屏可见滚动容器消息');
+  assert.equal(railHost.shadowRoot.querySelectorAll('.nav-tick').length, 1);
+
+  // Even if [data-mcp-app-scroll-host] is absent, page-surface selection must still pick ONLY activeSurface (thr-main-001)
+  sideScrollHost.removeAttribute('data-mcp-app-scroll-host');
+  auxScrollHost.removeAttribute('data-mcp-app-scroll-host');
+  mainScrollHost.removeAttribute('data-mcp-app-scroll-host');
+  trigger.click(); // close
+  trigger.click(); // reopen to re-collect
+  assert.equal(win.__agentFinderReadPageContext().conversationId, 'thr-main-001');
+  const cardsWithoutMcp = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
+  assert.equal(cardsWithoutMcp.length, 2, '缺少 data-mcp-app-scroll-host 时仍应只采集活动 page-surface 内的 2 条消息');
+  assert.equal(cardsWithoutMcp.join('\n').includes('非活动分屏容器提问'), false, '缺少 MCP 标记时仍不得混入非活动分屏消息');
+});
