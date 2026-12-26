@@ -900,7 +900,35 @@ test('Codex built overlay mounts bottom trigger, recognizes Codex DOM, skips raw
   const ticks = railHost.shadowRoot.querySelectorAll('.nav-tick');
   assert.equal(ticks.length, 1, 'should collect exactly 1 user bubble and skip raw-hidden clone');
 
-  // 3) Add Codex composer footer -> trigger snaps cleanly into [data-composer-trailing-controls]
+  // 2.5) Outer [data-thread-scroll-footer] without inner composer controls must NOT mount trigger above workspace header
+  const outerScrollFooter = new MiniEl('div');
+  outerScrollFooter.setAttribute('data-thread-scroll-footer', '1');
+  const workspaceBar = new MiniEl('div');
+  workspaceBar.textContent = '此计算机 超级TANG';
+  outerScrollFooter.appendChild(workspaceBar);
+  body.appendChild(outerScrollFooter);
+  win.__agentFinderSetEnabled(true);
+  assert.equal(
+    outerScrollFooter.querySelector('[data-ag-nav-trigger="1"]'),
+    null,
+    'trigger must never dock directly into outer [data-thread-scroll-footer] above workspace header'
+  );
+
+  // 2.6) Codex Home / New Chat top utility rail ([data-composer-utility-rail][data-composer-rail-placement="above"])
+  // also carries [data-composer-footer-responsive] — trigger must skip it and dock into the real composer footer below
+  const topUtilityRail = new MiniEl('div');
+  topUtilityRail.setAttribute('data-composer-utility-rail', '');
+  topUtilityRail.setAttribute('data-composer-rail-placement', 'above');
+  const topUtilityFooter = new MiniEl('div');
+  topUtilityFooter.setAttribute('data-composer-footer-responsive', '');
+  const topScrollArea = new MiniEl('div');
+  topScrollArea.setAttribute('data-composer-utility-bar-scroll-area', '');
+  topScrollArea.textContent = '此计算机 超级TANG';
+  topUtilityFooter.appendChild(topScrollArea);
+  topUtilityRail.appendChild(topUtilityFooter);
+  body.appendChild(topUtilityRail);
+
+  // 3) Add real Codex composer footer below -> trigger skips top utility rail and snaps into [data-composer-trailing-controls]
   const footer = new MiniEl('div');
   footer.setAttribute('data-composer-footer-responsive', '1');
   const trailing = new MiniEl('div');
@@ -912,6 +940,11 @@ test('Codex built overlay mounts bottom trigger, recognizes Codex DOM, skips raw
 
   // Trigger layout sync via resize/setEnabled toggle
   win.__agentFinderSetEnabled(true);
+  assert.equal(
+    topUtilityRail.querySelector('[data-ag-nav-trigger="1"]'),
+    null,
+    'trigger must never dock into top [data-composer-utility-rail] above workspace header'
+  );
   const triggerDocked = trailing.querySelector('[data-ag-nav-trigger="1"]');
   assert.ok(triggerDocked, 'Codex trigger should dock into [data-composer-trailing-controls]');
   assert.equal(triggerDocked.parentElement, trailing);

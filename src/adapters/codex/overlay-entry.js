@@ -51,6 +51,7 @@
     '[data-composer-trailing-controls]',
     '[data-thread-scroll-footer]',
   ];
+  const CODEX_UTILITY_RAIL_SELECTOR = '[data-composer-utility-rail], [data-composer-rail-placement="above"]';
   const CODEX_SIDEBAR_IGNORE_SELECTOR =
     'aside, nav, [role="navigation"], [data-sidebar], [data-testid*="sidebar"], [data-slot*="sidebar"]';
   const CODEX_CONTENT_AREA_SELECTOR =
@@ -753,17 +754,26 @@
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
     const docHasLayout = hasDocumentLayout();
     let fallback = null;
+    let firstVisible = null;
     for (const sel of CODEX_FOOTER_SELECTORS) {
       const candidates = safeQueryAll(document, sel);
       for (const el of candidates) {
         if (!el || el.closest?.(nonMainSelector) || el.closest?.(UI_IGNORE_SELECTOR)) continue;
+        if (el.closest?.(CODEX_UTILITY_RAIL_SELECTOR)) continue;
         if (!isElVisible(el) || !isVisiblePageSurfaceAncestor(el)) continue;
         const visible = typeof isVisible === 'function' ? isVisible(el) : true;
-        if (visible) return el;
+        if (visible) {
+          const hasTrailing = Boolean(
+            el.matches?.('[data-composer-trailing-controls]') ||
+              el.querySelector?.('[data-composer-trailing-controls], [class*="FooterActions"]')
+          );
+          if (hasTrailing) return el;
+          if (!firstVisible) firstVisible = el;
+        }
         if (!docHasLayout && !fallback) fallback = el;
       }
     }
-    return fallback;
+    return firstVisible || fallback;
   }
 
   function findVisibleActionBoxInTrailing(trailing, { isPluginDockChild, nonMainSelector }) {
@@ -810,6 +820,24 @@
     return null;
   }
 
+  function isOuterVerticalWrapper(el) {
+    if (!el || el.nodeType !== 1) return true;
+    try {
+      if (el.matches?.('[data-thread-scroll-footer]')) return true;
+      if (hasDocumentLayout()) {
+        const r = el.getBoundingClientRect?.();
+        if (r && r.height > 96) return true;
+      }
+      if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        const cs = window.getComputedStyle(el);
+        if (cs && (cs.flexDirection === 'column' || cs.flexDirection === 'column-reverse')) {
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  }
+
   function resolveCodexDockContainer(footer, { isPluginDockChild, getElementChildren, nonMainSelector }) {
     if (!footer) return null;
     try {
@@ -819,19 +847,20 @@
       if (trailing && !trailing.closest?.(nonMainSelector) && !trailing.closest?.(UI_IGNORE_SELECTOR)) {
         const actionBox = findVisibleActionBoxInTrailing(trailing, { isPluginDockChild, nonMainSelector });
         if (actionBox) return actionBox;
-        if (!isDisplayContents(trailing)) return trailing;
+        if (!isDisplayContents(trailing) && !isOuterVerticalWrapper(trailing)) return trailing;
         // Fallback when trailing itself is display: contents and no inner action box exists: use visible parent toolbar row
         const parentRow = trailing.parentElement;
         if (
           parentRow &&
           !isDisplayContents(parentRow) &&
+          !isOuterVerticalWrapper(parentRow) &&
           !parentRow.closest?.(nonMainSelector) &&
           !parentRow.closest?.(UI_IGNORE_SELECTOR) &&
           isElVisible(parentRow)
         ) {
           return parentRow;
         }
-        return trailing;
+        return !isOuterVerticalWrapper(trailing) ? trailing : null;
       }
       const responsive = footer.matches?.('[data-composer-footer-responsive]')
         ? footer
@@ -839,15 +868,19 @@
       const target = responsive && !responsive.closest?.(nonMainSelector) ? responsive : footer;
       const actionBox = findVisibleActionBoxInTrailing(target, { isPluginDockChild, nonMainSelector });
       if (actionBox) return actionBox;
+      // Never mount directly into outer [data-thread-scroll-footer] or vertical composer wrapper above workspace header
+      if (isOuterVerticalWrapper(target)) {
+        return null;
+      }
       const nativeKids = getElementChildren(target).filter(
-        (c) => !isPluginDockChild(c) && !isDisplayContents(c) && isElVisible(c)
+        (c) => !isPluginDockChild(c) && !isDisplayContents(c) && isElVisible(c) && !isOuterVerticalWrapper(c)
       );
       if (nativeKids.length >= 2) {
         return nativeKids[nativeKids.length - 1];
       }
       return target;
     } catch {
-      return footer;
+      return null;
     }
   }
 
