@@ -191,9 +191,11 @@ Each tool works standalone — install only what you need, or combine them for a
 | Tool | What it solves |
 | --- | --- |
 | [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | Fix Antigravity region errors (`403`/`400`) with No-TUN proxy routing |
-| [**agy-plus**](https://github.com/sptang2027/agy-plus) | Daily Antigravity UI & status hub: live EN/ZH switch, dual-ring quota monitor, inline & voice annotations |
-| **agent-finder** *(this repo)* | **For Humans** — timeline navigation & cross-conversation full-text search |
-| [**seen-it**](https://github.com/sptang2027/seen-it) | **For AI** — local memory for watched videos, docs & repos to skip re-fetching and save tokens |
+| [**agy-plus**](https://github.com/sptang2027/agy-plus) | **Monitor** — quota &amp; context dual-ring HUD, Google AI Studio API spend tracker &amp; `/compact` reminders |
+| **agent-finder** *(this repo)* | **Find** — timeline navigation &amp; cross-conversation full-text search |
+| [**agent-mark**](https://github.com/sptang2027/agent-mark) | **Mark** — non-blocking inline, paragraph &amp; voice annotations on desktop, linked with `agent-finder` |
+| [**seen-it**](https://github.com/sptang2027/seen-it) | **Remember** — local memory for watched videos, docs &amp; repos to skip re-fetching and save tokens |
+| [**pass-on**](https://github.com/sptang2027/pass-on) | **Relay** — hot session handoff into fresh windows &amp; cross-project working memory |
 
 ## Credits &amp; License
 

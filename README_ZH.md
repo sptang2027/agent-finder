@@ -175,6 +175,19 @@ node tools/build.mjs --check                       # 校验构建产物与源码
 node --test --test-timeout=30000 tests/*.test.mjs  # 运行全部测试
 ```
 
+## 同系列独立工具（按需选用）
+
+以下工具均为独立开源仓库，可按需单独安装，也能无缝搭配使用：
+
+| 工具 | 解决什么问题 |
+| --- | --- |
+| [**agy-region-unblock**](https://github.com/sptang2027/agy-region-unblock) | 解除 Antigravity 地区限制（`403`/`400`）与免 TUN 智能代理分流 |
+| [**agy-plus**](https://github.com/sptang2027/agy-plus) | **Monitor（监控）** — Antigravity 额度与上下文双环监测、API 花费/预算追踪与 `/compact` 提醒 |
+| **agent-finder**（当前仓库） | **Find（检索）** — 右侧鱼眼时间轴与同项目跨对话全文秒搜 |
+| [**agent-mark**](https://github.com/sptang2027/agent-mark) | **Mark（批注）** — 跨桌面端 AI 长文零遮挡划词、逐段与原生语音批注 |
+| [**seen-it**](https://github.com/sptang2027/seen-it) | **Remember（记资料）** — 本地记住看过的视频、链接与文档，防重读省 Token |
+| [**pass-on**](https://github.com/sptang2027/pass-on) | **Relay（换窗接力）** — 长对话一键热交接开新窗与跨项目轻量工作记忆 |
+
 ## 致谢与许可
 
 - 交互与多端分层架构灵感来自 [voyager-crew/voyager](https://github.com/voyager-crew/voyager)。
