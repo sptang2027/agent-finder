@@ -66,6 +66,8 @@ const SYSTEM_USER_PREFIXES = [
   '<collaboration_mode>',
 ];
 
+const NOISY_THREAD_SOURCES = new Set(['subagent', 'guardian_review', 'automation']);
+
 const newestFirst = (a, b) => (b.timestampMs || 0) - (a.timestampMs || 0);
 
 function isValidThreadId(id) {
@@ -236,11 +238,8 @@ function openReadOnlyDatabase(DatabaseSyncCtor, dbPath, walPresent) {
   }
 }
 
-function extractTextFromTruncatedJson(raw) {
-  if (typeof raw !== 'string' || !raw) return '';
-  const match = raw.match(/"text"\s*:\s*"((?:[^"\\]|\\.)*)/);
-  if (!match) return '';
-  const encoded = match[1].replace(/\\$/, '');
+function decodeTruncatedJsonString(rawEncoded) {
+  const encoded = String(rawEncoded || '').replace(/\\$/, '');
   try {
     return JSON.parse(`"${encoded}"`);
   } catch {
@@ -251,6 +250,16 @@ function extractTextFromTruncatedJson(raw) {
       .replace(/\\"/g, '"')
       .replace(/\\\\/g, '\\');
   }
+}
+
+function extractTextFromTruncatedJson(raw) {
+  if (typeof raw !== 'string' || !raw) return '';
+  const parts = [];
+  for (const match of raw.matchAll(/"text"\s*:\s*"((?:[^"\\]|\\.)*)/g)) {
+    const decoded = decodeTruncatedJsonString(match[1]);
+    if (decoded) parts.push(decoded);
+  }
+  return parts.join('\n');
 }
 
 function extractContentAndAttachments(contentList, fallbackText = '') {
@@ -352,6 +361,7 @@ function parseCodexHistoryItemRow(row, textLimit) {
   }
 
   if (!text && attachments.length === 0) return null;
+  if (role === 'user' && isSystemInjectedUserText(text)) return null;
 
   const ordinal = Number(row.rollout_ordinal) || 0;
   const itemId = String(row.item_id || `ord-${ordinal}`);
@@ -618,6 +628,8 @@ export function createCodexHistoryCollector({
   maxJsonlFiles = DEFAULT_MAX_JSONL_FILES,
 } = {}) {
   let stateCache = null; // { key, threads: Map<id, meta>, orderedIds: string[] }
+  let historyPayloadCache = null; // { key, projectKey, projectLabel, conversationCount, itemCount, revision, items }
+  const currentPayloadCache = new Map(); // threadId -> { key, compactedCount, itemCount, revision, items }
   const threadItemsCache = new Map(); // `${threadId}:${mode}` -> { historyKey, sig, compactedCount, latestCompactOrd, items }
   const jsonlCache = new Map(); // filePath -> { key, parsed }
 
@@ -625,6 +637,7 @@ export function createCodexHistoryCollector({
     const st = databaseState(stateDbPath, maxStateDbBytes);
     if (!st) {
       stateCache = null;
+      historyPayloadCache = null;
       return null;
     }
     if (stateCache && stateCache.key === st.key) {
@@ -647,7 +660,7 @@ export function createCodexHistoryCollector({
         `SELECT id, ${pick('rollout_path')}, ${pick('created_at')}, ${pick('updated_at')}, ` +
         `${pick('created_at_ms')}, ${pick('updated_at_ms')}, ${pick('cwd')}, ${pick('title')}, ` +
         `${pick('preview')}, ${pick('first_user_message')}, ${pick('name')}, ${pick('archived')}, ` +
-        `${pick('git_branch')}, ${pick('git_origin_url')} ` +
+        `${pick('git_branch')}, ${pick('git_origin_url')}, ${pick('thread_source')} ` +
         `FROM threads ORDER BY ${orderExpr} LIMIT ?`;
 
       const rows = db.prepare(sql).all(scanLimit);
@@ -668,6 +681,7 @@ export function createCodexHistoryCollector({
           title: deriveThreadTitle(row),
           preview: String(row.preview || row.first_user_message || row.title || '').trim(),
           branch: typeof row.git_branch === 'string' ? row.git_branch : '',
+          threadSource: typeof row.thread_source === 'string' ? row.thread_source.trim().toLowerCase() : '',
           archived: Boolean(row.archived),
           updatedMs,
           ...project,
@@ -679,9 +693,11 @@ export function createCodexHistoryCollector({
         return null;
       }
       stateCache = { key: st.key, threads, orderedIds };
+      historyPayloadCache = null;
       return stateCache;
     } catch {
       stateCache = null;
+      historyPayloadCache = null;
       return null;
     } finally {
       try {
@@ -943,9 +959,11 @@ export function createCodexHistoryCollector({
           isCurrent: true,
           maxItems: maxCurrentItems,
         });
+        let usedCurJsonl = false;
         if ((!rawCur || rawCur.items.length === 0) && currentThread.rolloutPath) {
           const fallbackJsonl = readJsonlCached(currentThread.rolloutPath, CURRENT_TEXT_LIMIT, maxCurrentItems);
           if (fallbackJsonl && fallbackJsonl.items.length > 0) {
+            usedCurJsonl = true;
             rawCur = {
               compactedCount: fallbackJsonl.compactedCount,
               latestCompactOrd: fallbackJsonl.latestCompactOrd,
@@ -954,26 +972,52 @@ export function createCodexHistoryCollector({
           }
         }
         if (rawCur && rawCur.items.length > 0) {
-          const curItems = rawCur.items.map((it) => ({
-            id: `${currentThread.id}:${it.itemId}`,
-            idx: it.ordinal,
-            role: it.role,
-            text: it.text,
-            urls: it.urls,
-            attachments: it.attachments,
-            timestampMs: it.timestampMs || currentThread.updatedMs,
-            beforeCompact: rawCur.latestCompactOrd !== null && it.ordinal < rawCur.latestCompactOrd,
-          }));
-          currentPayload = buildCurrentPayload(
-            currentThread.id,
-            rawCur.compactedCount,
-            curItems,
-            currentKnownRevision
-          );
+          const curCacheKey = !usedCurJsonl
+            ? `${histState?.key || ''}:${rawCur.sig || ''}:${rawCur.compactedCount}:${currentThread.updatedMs}`
+            : '';
+          const cachedCur = curCacheKey ? currentPayloadCache.get(currentThread.id) : null;
+          if (cachedCur && cachedCur.key === curCacheKey) {
+            const unchanged = Boolean(currentKnownRevision && currentKnownRevision === cachedCur.revision);
+            currentPayload = {
+              status: 'ok',
+              unchanged,
+              revision: cachedCur.revision,
+              itemCount: cachedCur.itemCount,
+              compactedCount: cachedCur.compactedCount,
+              ...(unchanged ? {} : { items: cachedCur.items }),
+            };
+          } else {
+            const curItems = rawCur.items.map((it) => ({
+              id: `${currentThread.id}:${it.itemId}`,
+              idx: it.ordinal,
+              role: it.role,
+              text: it.text,
+              urls: it.urls,
+              attachments: it.attachments,
+              timestampMs: it.timestampMs || currentThread.updatedMs,
+              beforeCompact: rawCur.latestCompactOrd !== null && it.ordinal < rawCur.latestCompactOrd,
+            }));
+            currentPayload = buildCurrentPayload(
+              currentThread.id,
+              rawCur.compactedCount,
+              curItems,
+              currentKnownRevision
+            );
+            if (curCacheKey && currentPayload.status === 'ok') {
+              currentPayloadCache.set(currentThread.id, {
+                key: curCacheKey,
+                revision: currentPayload.revision,
+                itemCount: currentPayload.itemCount,
+                compactedCount: currentPayload.compactedCount,
+                items: curItems,
+              });
+            }
+          }
         }
       }
 
       // 2) Determine project scope
+      const isTransientDomId = hasCurrentId && conversationId.startsWith('dom-');
       let targetProjectKey = null;
       let targetProjectLabel = '';
       if (currentThread) {
@@ -982,7 +1026,7 @@ export function createCodexHistoryCollector({
         }
         targetProjectKey = currentThread.projectKey;
         targetProjectLabel = currentThread.projectLabel;
-      } else if (!hasCurrentId) {
+      } else if (!hasCurrentId || isTransientDomId) {
         targetProjectKey = 'codex:all';
         targetProjectLabel = 'Codex';
       } else {
@@ -990,18 +1034,45 @@ export function createCodexHistoryCollector({
         return collectFromJsonlFallback({ conversationId, knownRevision, currentKnownRevision });
       }
 
-      // 3) Select candidate sibling threads
+      const excludeConvId = hasCurrentId && !isTransientDomId ? conversationId : '';
+      const histPayloadKey = JSON.stringify([
+        targetProjectKey,
+        catalog.key,
+        histState?.key || '',
+        excludeConvId,
+        maxConversations,
+        maxItemsPerConv,
+        maxTotalItems,
+      ]);
+      if (historyPayloadCache && historyPayloadCache.key === histPayloadKey) {
+        const unchanged = Boolean(knownRevision && knownRevision === historyPayloadCache.revision);
+        return {
+          status: 'ok',
+          unchanged,
+          revision: historyPayloadCache.revision,
+          projectKey: targetProjectKey,
+          projectLabel: historyPayloadCache.projectLabel,
+          conversationCount: historyPayloadCache.conversationCount,
+          itemCount: historyPayloadCache.itemCount,
+          ...(unchanged ? {} : { items: historyPayloadCache.items }),
+          current: currentPayload,
+        };
+      }
+
+      // 3) Select candidate sibling threads (filter noisy thread_source out of siblings only)
       const selectedThreads = [];
       for (const id of catalog.orderedIds) {
-        if (hasCurrentId && id === conversationId) continue;
+        if (excludeConvId && id === excludeConvId) continue;
         const meta = catalog.threads.get(id);
         if (!meta) continue;
+        if (meta.threadSource && NOISY_THREAD_SOURCES.has(meta.threadSource)) continue;
         if (targetProjectKey !== 'codex:all' && meta.projectKey !== targetProjectKey) continue;
         selectedThreads.push(meta);
         if (selectedThreads.length >= maxConversations) break;
       }
 
       const items = [];
+      let usedSiblingJsonlFallback = false;
 
       for (const meta of selectedThreads) {
         let entry = getThreadHistory(meta.id, {
@@ -1011,6 +1082,7 @@ export function createCodexHistoryCollector({
         if ((!entry || entry.items.length === 0) && meta.rolloutPath) {
           const fallbackJsonl = readJsonlCached(meta.rolloutPath, HISTORY_TEXT_LIMIT, maxItemsPerConv);
           if (fallbackJsonl && fallbackJsonl.items.length > 0) {
+            usedSiblingJsonlFallback = true;
             entry = { items: fallbackJsonl.items };
           }
         }
@@ -1048,6 +1120,9 @@ export function createCodexHistoryCollector({
         const tid = key.slice(0, key.lastIndexOf(':'));
         if (!catalog.threads.has(tid)) threadItemsCache.delete(key);
       }
+      for (const tid of currentPayloadCache.keys()) {
+        if (!catalog.threads.has(tid)) currentPayloadCache.delete(tid);
+      }
 
       items.sort(newestFirst);
       const boundedItems = items.slice(0, maxTotalItems);
@@ -1056,6 +1131,18 @@ export function createCodexHistoryCollector({
         .digest('hex')
         .slice(0, 12);
       const unchanged = Boolean(knownRevision && knownRevision === revision);
+
+      if (!usedSiblingJsonlFallback) {
+        historyPayloadCache = {
+          key: histPayloadKey,
+          projectKey: targetProjectKey,
+          projectLabel: targetProjectLabel,
+          conversationCount: selectedThreads.length,
+          itemCount: boundedItems.length,
+          revision,
+          items: boundedItems,
+        };
+      }
 
       return {
         status: 'ok',

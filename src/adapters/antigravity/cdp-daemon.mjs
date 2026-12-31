@@ -234,6 +234,7 @@ class CdpSession {
     this.ws = ws;
     this.nextId = 1;
     this.pending = new Map();
+    this.closed = false;
     this.onMessage = (event) => {
       let msg;
       try {
@@ -254,7 +255,7 @@ class CdpSession {
 
   call(method, params = {}, timeoutMs = CDP_CALL_TIMEOUT_MS) {
     return new Promise((resolve, reject) => {
-      if (this.ws.readyState !== WebSocket.OPEN) {
+      if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
         reject(new Error('WebSocket not open'));
         return;
       }
@@ -275,6 +276,8 @@ class CdpSession {
   }
 
   close() {
+    if (this.closed) return;
+    this.closed = true;
     this.ws.removeEventListener('message', this.onMessage);
     for (const [, entry] of this.pending) {
       clearTimeout(entry.timer);
@@ -483,63 +486,129 @@ function buildPageOriginCheckExpression(targetUrl, appId) {
   return `(location.origin === ${JSON.stringify(expectedOrigin)})`;
 }
 
+async function openCachedCdpSession(wsUrl, sessionCache, isStale = null) {
+  if (typeof isStale === 'function' && isStale()) {
+    return { session: null, reused: false, stale: true };
+  }
+  if (sessionCache) {
+    const existing = sessionCache.get(wsUrl);
+    if (existing && !existing.closed && existing.ws.readyState === WebSocket.OPEN) {
+      return { session: existing, reused: true, stale: false };
+    }
+    if (existing) {
+      sessionCache.delete(wsUrl);
+      existing.close();
+    }
+  }
+  const ws = await openWebSocket(wsUrl);
+  const session = new CdpSession(ws);
+  if (typeof isStale === 'function' && isStale()) {
+    session.close();
+    return { session: null, reused: false, stale: true };
+  }
+  if (sessionCache) {
+    const evict = () => {
+      if (sessionCache.get(wsUrl) === session) {
+        sessionCache.delete(wsUrl);
+      }
+      session.close();
+    };
+    ws.addEventListener('close', evict, { once: true });
+    ws.addEventListener('error', evict, { once: true });
+    sessionCache.set(wsUrl, session);
+  }
+  return { session, reused: false, stale: false };
+}
+
+async function runPushOnSession(session, originCheckExpr, collectHistory) {
+  const ctxRes = await session.call('Runtime.evaluate', {
+    expression:
+      `(${originCheckExpr} && typeof window.__agentFinderReadPageContext === "function") ` +
+      `? JSON.stringify(window.__agentFinderReadPageContext()) : ""`,
+    returnByValue: true,
+  });
+  const raw = ctxRes?.result?.value;
+  if (typeof raw !== 'string' || !raw) return false;
+  let pageCtx;
+  try {
+    pageCtx = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (
+    !pageCtx?.hasComposer ||
+    pageCtx.enabled === false ||
+    typeof pageCtx.docToken !== 'string' ||
+    !pageCtx.docToken
+  ) {
+    return false;
+  }
+  const projectHistory = await Promise.resolve().then(() =>
+    collectHistory({
+      conversationId: pageCtx.conversationId ?? null,
+      knownRevision: typeof pageCtx.historyRevision === 'string' ? pageCtx.historyRevision : '',
+      currentKnownRevision:
+        typeof pageCtx.currentHistoryRevision === 'string' ? pageCtx.currentHistoryRevision : '',
+      enabled: true,
+    })
+  );
+  const snapshot = {
+    conversationId: pageCtx.conversationId ?? null,
+    projectHistory,
+  };
+  await session.call('Runtime.evaluate', {
+    expression:
+      `(${originCheckExpr} && typeof window.__agentFinderUpdate === "function") ` +
+      `&& window.__agentFinderUpdate(${JSON.stringify(snapshot)}, ${JSON.stringify(pageCtx.docToken)})`,
+    awaitPromise: false,
+  });
+  return true;
+}
+
 export async function pushProjectHistoryToTarget(
   wsUrl,
   collectHistory,
-  { appMainPid = null, targetUrl = '', appId = APP_DESKTOP.id } = {}
+  { appMainPid = null, targetUrl = '', appId = APP_DESKTOP.id, sessionCache = null, isStale = null } = {}
 ) {
   if (!wsUrl || typeof collectHistory !== 'function') return false;
+  if (typeof isStale === 'function' && isStale()) return false;
   if (appMainPid && !isTrustedDesktopUiOrigin(targetUrl, appMainPid, { appId })) return false;
   const originCheckExpr = buildPageOriginCheckExpression(targetUrl, appId);
   if (!originCheckExpr) return false;
 
-  const ws = await openWebSocket(wsUrl);
-  const session = new CdpSession(ws);
-  try {
-    const ctxRes = await session.call('Runtime.evaluate', {
-      expression:
-        `(${originCheckExpr} && typeof window.__agentFinderReadPageContext === "function") ` +
-        `? JSON.stringify(window.__agentFinderReadPageContext()) : ""`,
-      returnByValue: true,
-    });
-    const raw = ctxRes?.result?.value;
-    if (typeof raw !== 'string' || !raw) return false;
-    let pageCtx;
+  if (!sessionCache) {
+    const { session, stale } = await openCachedCdpSession(wsUrl, null, isStale);
+    if (stale || !session) return false;
     try {
-      pageCtx = JSON.parse(raw);
-    } catch {
-      return false;
+      return await runPushOnSession(session, originCheckExpr, collectHistory);
+    } finally {
+      session.close();
     }
-    if (
-      !pageCtx?.hasComposer ||
-      pageCtx.enabled === false ||
-      typeof pageCtx.docToken !== 'string' ||
-      !pageCtx.docToken
-    ) {
-      return false;
+  }
+
+  const first = await openCachedCdpSession(wsUrl, sessionCache, isStale);
+  if (first.stale || !first.session) return false;
+  try {
+    return await runPushOnSession(first.session, originCheckExpr, collectHistory);
+  } catch (err) {
+    if (sessionCache.get(wsUrl) === first.session) {
+      sessionCache.delete(wsUrl);
     }
-    const projectHistory = await Promise.resolve().then(() =>
-      collectHistory({
-        conversationId: pageCtx.conversationId ?? null,
-        knownRevision: typeof pageCtx.historyRevision === 'string' ? pageCtx.historyRevision : '',
-        currentKnownRevision:
-          typeof pageCtx.currentHistoryRevision === 'string' ? pageCtx.currentHistoryRevision : '',
-        enabled: true,
-      })
-    );
-    const snapshot = {
-      conversationId: pageCtx.conversationId ?? null,
-      projectHistory,
-    };
-    await session.call('Runtime.evaluate', {
-      expression:
-        `(${originCheckExpr} && typeof window.__agentFinderUpdate === "function") ` +
-        `&& window.__agentFinderUpdate(${JSON.stringify(snapshot)}, ${JSON.stringify(pageCtx.docToken)})`,
-      awaitPromise: false,
-    });
-    return true;
-  } finally {
-    session.close();
+    first.session.close();
+    if (!first.reused) throw err;
+    if (typeof isStale === 'function' && isStale()) return false;
+    // Cached session went stale mid-call; retry once with a fresh WebSocket connection.
+    const retry = await openCachedCdpSession(wsUrl, sessionCache, isStale);
+    if (retry.stale || !retry.session) return false;
+    try {
+      return await runPushOnSession(retry.session, originCheckExpr, collectHistory);
+    } catch (retryErr) {
+      if (sessionCache.get(wsUrl) === retry.session) {
+        sessionCache.delete(wsUrl);
+      }
+      retry.session.close();
+      throw retryErr;
+    }
   }
 }
 
@@ -590,8 +659,11 @@ export class AgentFinderWatcher {
     this.inFlight = new Set();
     this.injectedFingerprints = new Map();
     this.mainTargets = new Map();
+    this.targetSessions = new Map();
     this.collectHistory = this.adapter.createHistoryCollector();
     this.syncing = false;
+    this.syncDebounceTimer = null;
+    this.connectionEpoch = 0;
     this.activePort = null;
     this.activePid = null;
     this.browserWs = null;
@@ -603,7 +675,38 @@ export class AgentFinderWatcher {
     this.closeBrowserConnection();
   }
 
+  closeTargetSession(targetId) {
+    const entry = this.mainTargets.get(targetId);
+    if (!entry?.wsUrl) return;
+    const session = this.targetSessions.get(entry.wsUrl);
+    if (session) {
+      this.targetSessions.delete(entry.wsUrl);
+      session.close();
+    }
+  }
+
+  clearSyncDebounce() {
+    if (this.syncDebounceTimer) {
+      clearTimeout(this.syncDebounceTimer);
+      this.syncDebounceTimer = null;
+    }
+  }
+
+  scheduleSyncHistory(delayMs = 250) {
+    if (this.stopped || this.syncDebounceTimer) return;
+    this.syncDebounceTimer = setTimeout(() => {
+      this.syncDebounceTimer = null;
+      this.syncHistory().catch(() => {});
+    }, delayMs);
+  }
+
   closeBrowserConnection() {
+    this.connectionEpoch += 1;
+    this.clearSyncDebounce();
+    for (const session of this.targetSessions.values()) {
+      session.close();
+    }
+    this.targetSessions.clear();
     if (this.browserSession) {
       this.browserSession.close();
       this.browserSession = null;
@@ -616,18 +719,23 @@ export class AgentFinderWatcher {
 
   async syncHistory() {
     if (this.syncing || this.mainTargets.size === 0 || this.stopped) return;
+    const epoch = this.connectionEpoch;
+    const isStale = () => this.stopped || this.connectionEpoch !== epoch;
     this.syncing = true;
     try {
       for (const [targetId, entry] of Array.from(this.mainTargets.entries())) {
-        if (this.stopped) break;
+        if (isStale()) break;
         try {
           await pushProjectHistoryToTarget(entry.wsUrl, this.collectHistory, {
             appMainPid: this.activePid,
             targetUrl: entry.url,
             appId: this.appCfg.id,
+            sessionCache: this.targetSessions,
+            isStale,
           });
         } catch {
           if (!this.injectedFingerprints.has(targetId)) {
+            this.closeTargetSession(targetId);
             this.mainTargets.delete(targetId);
           }
         }
@@ -637,10 +745,11 @@ export class AgentFinderWatcher {
     }
   }
 
-  async handleTarget(target) {
+  async handleTarget(target, { skipSync = false } = {}) {
     if (!target || !target.id) return;
     const cls = classifyTarget(target, this.appCfg);
     if (!cls) {
+      this.closeTargetSession(target.id);
       this.injectedFingerprints.delete(target.id);
       this.mainTargets.delete(target.id);
       return;
@@ -656,9 +765,14 @@ export class AgentFinderWatcher {
         '/devtools/page/'
       );
       if (wsUrl && isTrusted) {
+        const prev = this.mainTargets.get(target.id);
+        if (prev && prev.wsUrl !== wsUrl) {
+          this.closeTargetSession(target.id);
+        }
         this.mainTargets.set(target.id, { wsUrl, url: target.url || '' });
-        this.syncHistory().catch(() => {});
+        if (!skipSync) this.syncHistory().catch(() => {});
       } else {
+        this.closeTargetSession(target.id);
         this.mainTargets.delete(target.id);
       }
       return;
@@ -682,9 +796,14 @@ export class AgentFinderWatcher {
           if (res.ok) {
             this.injectedFingerprints.set(target.id, expectedFp);
             if (isTrusted) {
+              const prev = this.mainTargets.get(target.id);
+              if (prev && prev.wsUrl !== wsUrl) {
+                this.closeTargetSession(target.id);
+              }
               this.mainTargets.set(target.id, { wsUrl, url: target.url || '' });
-              this.syncHistory().catch(() => {});
+              if (!skipSync) this.syncHistory().catch(() => {});
             } else {
+              this.closeTargetSession(target.id);
               this.mainTargets.delete(target.id);
             }
             return;
@@ -704,11 +823,12 @@ export class AgentFinderWatcher {
     const liveIds = new Set(targets.map((t) => t.id));
     for (const id of this.injectedFingerprints.keys()) {
       if (!liveIds.has(id)) {
+        this.closeTargetSession(id);
         this.injectedFingerprints.delete(id);
         this.mainTargets.delete(id);
       }
     }
-    await Promise.all(targets.map((t) => this.handleTarget(t)));
+    await Promise.all(targets.map((t) => this.handleTarget(t, { skipSync: true })));
     await this.syncHistory();
   }
 
@@ -730,6 +850,7 @@ export class AgentFinderWatcher {
       if (msg.method === 'Target.targetDestroyed') {
         const id = msg.params?.targetId;
         if (id) {
+          this.closeTargetSession(id);
           this.injectedFingerprints.delete(id);
           this.mainTargets.delete(id);
         }
@@ -738,12 +859,20 @@ export class AgentFinderWatcher {
       if (msg.method === 'Target.targetCreated' || msg.method === 'Target.targetInfoChanged') {
         const info = msg.params?.targetInfo;
         if (!info || !info.targetId || IGNORED_TARGET_TYPES.has(info.type)) return;
-        this.handleTarget({
-          id: info.targetId,
-          type: info.type,
-          title: info.title || '',
-          url: info.url || '',
-        }).catch(() => {});
+        const isInfoChange = msg.method === 'Target.targetInfoChanged';
+        this.handleTarget(
+          {
+            id: info.targetId,
+            type: info.type,
+            title: info.title || '',
+            url: info.url || '',
+          },
+          { skipSync: isInfoChange }
+        )
+          .then(() => {
+            if (isInfoChange) this.scheduleSyncHistory();
+          })
+          .catch(() => {});
       }
     };
     ws.addEventListener('message', onEvent);

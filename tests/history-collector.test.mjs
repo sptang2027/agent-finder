@@ -533,3 +533,108 @@ test('AI 回复附件提取对 120,000 字符连续无空格长文本保持线�
   ]);
   assert.ok(elapsedMs < 500, `Expected < 500ms, got ${elapsedMs.toFixed(1)}ms`);
 });
+
+test('pushProjectHistoryToTarget 传入 sessionCache 时复用持久 WebSocket 并在异常时自动剔除重连', async t => {
+  const originalWebSocket = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+  let openedCount = 0;
+  let closedCount = 0;
+  let failNextSend = false;
+  const pageCtx = {
+    hasComposer: true, enabled: true, docToken: 'tok',
+    conversationId: 'c1', historyRevision: '', currentHistoryRevision: '',
+  };
+
+  class ReusableWs extends EventTarget {
+    static OPEN = 1;
+    readyState = ReusableWs.OPEN;
+    constructor() {
+      super();
+      openedCount += 1;
+      queueMicrotask(() => this.dispatchEvent(new Event('open')));
+    }
+    send(raw) {
+      const { id, params } = JSON.parse(raw);
+      if (failNextSend) {
+        failNextSend = false;
+        this.dispatchEvent(new MessageEvent('message', {
+          data: JSON.stringify({ id, error: { message: 'detached' } }),
+        }));
+        return;
+      }
+      const result = params.expression.includes('__agentFinderReadPageContext')
+        ? { result: { value: JSON.stringify(pageCtx) } } : {};
+      this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({ id, result }) }));
+    }
+    close() {
+      closedCount += 1;
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = ReusableWs;
+
+  const sessionCache = new Map();
+  const wsUrl = 'ws://127.0.0.1:5123/devtools/page/reuse';
+  const collectHistory = async () => ({ status: 'ok' });
+  const push = () => pushProjectHistoryToTarget(wsUrl, collectHistory, {
+    targetUrl: 'http://127.0.0.1:5123',
+    sessionCache,
+  });
+
+  assert.equal(await push(), true);
+  assert.equal(await push(), true);
+  assert.equal(openedCount, 1, 'consecutive pushes must reuse the same WebSocket');
+  assert.equal(closedCount, 0);
+
+  // Simulate stale cached socket error -> evict and transparently retry with a fresh WebSocket
+  failNextSend = true;
+  assert.equal(await push(), true);
+  assert.equal(openedCount, 2, 'failed cached session should be evicted and reopened once');
+  assert.equal(closedCount, 1);
+
+  for (const s of sessionCache.values()) s.close();
+  sessionCache.clear();
+});
+
+test('pushProjectHistoryToTarget 在 WebSocket 打开期间 epoch 过期时立即关闭且不写入 sessionCache', async t => {
+  const originalWebSocket = globalThis.WebSocket;
+  t.after(() => { globalThis.WebSocket = originalWebSocket; });
+
+  let closedCount = 0;
+  let stale = false;
+  let sentCount = 0;
+
+  class StaleDuringOpenWs extends EventTarget {
+    static OPEN = 1;
+    readyState = StaleDuringOpenWs.OPEN;
+    constructor() {
+      super();
+      queueMicrotask(() => {
+        stale = true;
+        this.dispatchEvent(new Event('open'));
+      });
+    }
+    send() {
+      sentCount += 1;
+    }
+    close() {
+      closedCount += 1;
+      this.readyState = 3;
+    }
+  }
+  globalThis.WebSocket = StaleDuringOpenWs;
+
+  const sessionCache = new Map();
+  const wsUrl = 'ws://127.0.0.1:5123/devtools/page/stale';
+  const ok = await pushProjectHistoryToTarget(wsUrl, async () => ({ status: 'ok' }), {
+    targetUrl: 'http://127.0.0.1:5123',
+    sessionCache,
+    isStale: () => stale,
+  });
+
+  assert.equal(ok, false, 'stale epoch push must abort and return false');
+  assert.equal(closedCount, 1, 'stale WebSocket must be closed immediately after open');
+  assert.equal(sessionCache.size, 0, 'stale WebSocket must NOT be inserted into sessionCache');
+  assert.equal(sentCount, 0, 'no CDP command should be sent on a stale WebSocket');
+});

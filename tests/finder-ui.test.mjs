@@ -4851,3 +4851,153 @@ test('同会话滚动容器重挂保留 annotatingDraft 与历史快照，切换
     assert.equal(railShadow.querySelectorAll('.nav-tick').length, 1, '切换会话后时间轴刻度应更新为新会话');
   });
 });
+
+test('updateProjectHistory: cur.unchanged=true 且状态未变化时跳过冗余 DOM 重扫', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-idle-1' });
+  env.body.textContent = '';
+  let collectCount = 0;
+  await withNavigatorGlobals(env, async () => {
+    const userEl = env.doc.createElement('div');
+    userEl.setAttribute('data-testid', 'user-message-content');
+    userEl.textContent = '仅一条用户提问';
+    env.body.appendChild(userEl);
+
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-idle-1',
+      hostAdapter: {
+        collectMessageElements: () => {
+          collectCount += 1;
+          return [{ el: userEl, role: 'user' }];
+        },
+      },
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+
+    ctrl.updateProjectHistory({
+      status: 'ok',
+      revision: 'proj-1',
+      itemCount: 0,
+      items: [],
+      current: {
+        status: 'ok',
+        unchanged: false,
+        revision: 'cur-1',
+        itemCount: 1,
+        compactedCount: 0,
+        items: [{ id: 'c1', idx: 0, role: 'user', text: '仅一条用户提问', beforeCompact: false }],
+      },
+    });
+    const afterFirst = collectCount;
+
+    // 模拟 4 秒定时轮询返回完全相同的 unchanged 快照
+    ctrl.updateProjectHistory({
+      status: 'ok',
+      unchanged: true,
+      revision: 'proj-1',
+      itemCount: 0,
+      current: {
+        status: 'ok',
+        unchanged: true,
+        revision: 'cur-1',
+        itemCount: 1,
+        compactedCount: 0,
+      },
+    });
+    assert.equal(collectCount, afterFirst, 'idle unchanged poll must NOT trigger collectCurrentMessages()');
+  });
+});
+
+test('回归：虚拟列表向上滚动时 scrollHeight 增长（预加载更早消息）不会误判卡住提前退出', async (t) => {
+  const env = createNavigatorMiniDom({ convId: 'conv-virtual-prepend' });
+  await withNavigatorGlobals(env, async () => {
+    const convView = env.doc.querySelector('[data-testid="conversation-view"]');
+    const scroller = env.doc.createElement('div');
+    scroller.clientHeight = 600;
+    let currentScrollHeight = 2000;
+    let currentScrollTop = 1400;
+    let scrollSets = 0;
+    let targetMounted = false;
+
+    const targetEl = env.doc.createElement('div');
+    targetEl.setAttribute('data-testid', 'user-message-content');
+    targetEl.textContent = '很久以前的锚定目标消息';
+    targetEl.scrollIntoView = () => {};
+    targetEl.getBoundingClientRect = () => ({ left: 10, top: 80, right: 400, bottom: 120, width: 390, height: 40 });
+
+    Object.defineProperty(scroller, 'scrollHeight', {
+      get: () => currentScrollHeight,
+      set: (v) => { currentScrollHeight = v; },
+      configurable: true,
+    });
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => currentScrollTop,
+      set: (v) => {
+        scrollSets += 1;
+        // First 3 scroll-up steps: simulate prepending older messages that grow scrollHeight
+        // while keeping scrollTop anchored at >= lastTop (1400 -> 1400 -> 1400 -> mount target)
+        if (scrollSets <= 3) {
+          currentScrollHeight += 600;
+          currentScrollTop = 1400;
+          if (scrollSets === 3 && !targetMounted) {
+            targetMounted = true;
+            convView.appendChild(targetEl);
+          }
+        } else {
+          currentScrollTop = Math.max(0, Number(v) || 0);
+        }
+      },
+      configurable: true,
+    });
+    scroller.getBoundingClientRect = () => ({ left: 0, top: 0, right: 1000, bottom: 600, width: 1000, height: 600 });
+    env.body.appendChild(scroller);
+    scroller.appendChild(convView);
+
+    const ctrl = createDesktopNavigatorController({
+      detectDarkTheme: () => false,
+      getLang: () => 'zh',
+      isEnabled: true,
+      getConversationId: () => 'conv-virtual-prepend',
+      hostAdapter: {
+        scrollStepWaitMs: 5,
+        maxScrollSteps: 8,
+        getActiveScrollHost: () => scroller,
+        collectMessageElements: () => (targetMounted ? [{ el: targetEl, role: 'user' }] : []),
+      },
+    });
+    t.after(() => ctrl.cleanup());
+    ctrl.start();
+
+    ctrl.updateProjectHistory({
+      status: 'ok',
+      revision: 'rev-vp',
+      itemCount: 0,
+      items: [],
+      current: {
+        status: 'ok',
+        revision: 'cur-vp',
+        itemCount: 1,
+        compactedCount: 0,
+        items: [{ id: 'vp1', idx: 0, role: 'user', text: '很久以前的锚定目标消息', beforeCompact: false }],
+      },
+    });
+
+    ctrl.openSearch('current');
+    const modalHost = env.body.querySelector('[data-ag-nav-modal="1"]');
+    const row = modalHost.shadowRoot.querySelector('.nav-item');
+    assert.ok(row, 'modal should render the target history item');
+    const locateBtn = row.querySelector('.nav-act-btn');
+    assert.ok(locateBtn, 'target history item should have primary locate button');
+    locateBtn.click();
+
+    const deadline = Date.now() + 1000;
+    while (!targetMounted && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(targetMounted, true, 'scroll-up loop must continue past step 2 when scrollHeight grows');
+    assert.ok(scrollSets >= 3, `expected at least 3 scroll steps, got ${scrollSets}`);
+  });
+});

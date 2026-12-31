@@ -179,7 +179,7 @@
     if (!node || typeof node.closest !== 'function') return false;
     if (
       node.closest(CODEX_SIDEBAR_IGNORE_SELECTOR) ||
-      node.closest('[data-app-action-sidebar-thread-row], [data-sidebar-archive-thread-id]')
+      node.closest('[data-app-action-sidebar-thread-row], [data-app-action-sidebar-thread-id], [data-sidebar-archive-thread-id]')
     ) {
       return false;
     }
@@ -233,7 +233,11 @@
 
   function isElVisible(el) {
     if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
-    const elIsContents = isDisplayContents(el);
+    let elIsContents = false;
+    const inlineDisp = String(el.style?.display || '').trim().toLowerCase();
+    if (inlineDisp === 'contents' || /\bcontents\b/.test(String(el.className || ''))) {
+      elIsContents = true;
+    }
     let cur = el;
     while (cur && cur.nodeType === 1) {
       if (cur.hidden === true || cur.hasAttribute?.('hidden')) return false;
@@ -253,6 +257,7 @@
           if (cs) {
             if (cs.display === 'none') return false;
             if (cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+            if (cur === el && cs.display === 'contents') elIsContents = true;
           }
         } catch {}
       }
@@ -293,7 +298,7 @@
     if (docHasLayout && typeof el.getBoundingClientRect === 'function') {
       try {
         const rect = el.getBoundingClientRect();
-        if (rect && (rect.width <= 0 || rect.height <= 0)) return false;
+        if (!rect || !(rect.width > 0 && rect.height > 0)) return false;
       } catch {}
     }
 
@@ -312,16 +317,7 @@
   }
 
   function isVisibleWithPositiveRect(el) {
-    if (!isElVisible(el)) return false;
-    if (typeof el.getBoundingClientRect === 'function') {
-      try {
-        const rect = el.getBoundingClientRect();
-        if (hasDocumentLayout() && (!rect || !(rect.width > 0 && rect.height > 0))) {
-          return false;
-        }
-      } catch {}
-    }
-    return true;
+    return isElVisible(el);
   }
 
   function safeQueryAll(root, selector) {
@@ -552,7 +548,29 @@
     return Boolean(el.closest(NON_MAIN_COMPOSER_SELECTOR) || el.closest(CODEX_SECONDARY_PANEL_SELECTOR));
   }
 
+  let syncPassCache = null;
+
+  function withSyncPassCache(fn) {
+    if (syncPassCache) return fn();
+    syncPassCache = { hasScrollHost: false, scrollHost: null, hasConvId: false, convId: null };
+    try {
+      return fn();
+    } finally {
+      syncPassCache = null;
+    }
+  }
+
   function findActiveCodexScrollHost() {
+    if (syncPassCache?.hasScrollHost) return syncPassCache.scrollHost;
+    const host = computeActiveCodexScrollHost();
+    if (syncPassCache) {
+      syncPassCache.hasScrollHost = true;
+      syncPassCache.scrollHost = host;
+    }
+    return host;
+  }
+
+  function computeActiveCodexScrollHost() {
     if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return null;
     const hostSelectors = [
       '[data-mcp-app-scroll-host="true"]',
@@ -605,8 +623,20 @@
     return [document];
   }
 
-  function resolveConversationId() {
-    const primaryHost = findActiveCodexScrollHost();
+  function resolveConversationId(primaryHostOverride) {
+    if (primaryHostOverride === undefined && syncPassCache?.hasConvId) {
+      return syncPassCache.convId;
+    }
+    const resolved = computeConversationId(primaryHostOverride);
+    if (primaryHostOverride === undefined && syncPassCache) {
+      syncPassCache.hasConvId = true;
+      syncPassCache.convId = resolved;
+    }
+    return resolved;
+  }
+
+  function computeConversationId(primaryHostOverride) {
+    const primaryHost = primaryHostOverride !== undefined ? primaryHostOverride : findActiveCodexScrollHost();
 
     // 1) Strictly prefer URL route (pathname / search / hash)
     try {
@@ -702,14 +732,20 @@
       for (const sel of CODEX_FOOTER_SELECTORS) {
         const els = document.querySelectorAll?.(sel) || [];
         for (const el of els) {
-          if (el && !el.closest?.(NON_MAIN_COMPOSER_SELECTOR)) return true;
+          if (!el || isInSidebarOrIgnored(el) || isInSecondaryCodexPanel(el)) continue;
+          if (el.closest?.(CODEX_UTILITY_RAIL_SELECTOR)) continue;
+          if (isElVisible(el) && isVisiblePageSurfaceAncestor(el)) return true;
         }
       }
-      return Boolean(
-        document.querySelector?.(
-          '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-turn-transcript], [data-transcript-key], [data-user-message-bubble], [data-markdown-text-style="assistant-message"], main, textarea, [contenteditable="true"]'
-        )
+      const fallbackEls = safeQueryAll(
+        document,
+        '[data-codex-composer-root], [data-mcp-app-scroll-host="true"], [data-turn-transcript], [data-transcript-key], [data-conversation-content], [data-conversation-scroll], [data-chat-history], [data-chat-flow], [data-user-message-bubble], [data-markdown-text-style="assistant-message"]'
       );
+      for (const el of fallbackEls) {
+        if (!el || isInSidebarOrIgnored(el) || isInSecondaryCodexPanel(el)) continue;
+        if (isElVisible(el) && isVisiblePageSurfaceAncestor(el)) return true;
+      }
+      return false;
     } catch {
       return false;
     }
@@ -826,7 +862,7 @@
       if (el.matches?.('[data-thread-scroll-footer]')) return true;
       if (hasDocumentLayout()) {
         const r = el.getBoundingClientRect?.();
-        if (r && r.height > 96) return true;
+        if (r && r.height > 220) return true;
       }
       if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
         const cs = window.getComputedStyle(el);
@@ -1007,6 +1043,8 @@
 
   function normalizeMatchText(raw) {
     return String(raw || '')
+      .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+      .replace(/\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
       .replace(/[`*_~>#\[\]]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim()
@@ -1166,10 +1204,23 @@
 
     const entries = [];
     const seenEls = new Set();
+    const seenAncestors = new Set();
+
+    const recordSeenElement = (el) => {
+      seenEls.add(el);
+      let p = el.parentElement;
+      while (p && !seenAncestors.has(p)) {
+        seenAncestors.add(p);
+        p = p.parentElement;
+      }
+    };
 
     const isNestedWithSeen = (el) => {
-      for (const prev of seenEls) {
-        if (prev === el || prev.contains?.(el) || el.contains?.(prev)) return true;
+      if (seenEls.has(el) || seenAncestors.has(el)) return true;
+      let p = el.parentElement;
+      while (p) {
+        if (seenEls.has(p)) return true;
+        p = p.parentElement;
       }
       return false;
     };
@@ -1185,7 +1236,7 @@
           if (isNestedWithSeen(el)) continue;
           const role = fixedRole || inferRoleFromTranscriptNode(el);
           if (!role) continue;
-          seenEls.add(el);
+          recordSeenElement(el);
           entries.push({ el, role });
         }
       }
@@ -1254,17 +1305,29 @@
     try {
       const candidates = Array.from(
         document.querySelectorAll?.(
-          'a[href], [data-thread-id], [data-conversation-id], button[data-testid], [role="button"][data-thread-id]'
+          'a[href], [data-thread-id], [data-conversation-id], [data-app-action-sidebar-thread-row], [data-app-action-sidebar-thread-id], [data-sidebar-archive-thread-id], button[data-testid], [role="button"][data-thread-id]'
         ) || []
       );
-      const sidebarCandidates = [];
+      const primarySidebarCandidates = [];
+      const fallbackSidebarCandidates = [];
       const otherSafeCandidates = [];
+      const SIDEBAR_ROW_SELECTOR = '[data-app-action-sidebar-thread-row], [data-app-action-sidebar-thread-id]';
+      const SIDEBAR_ITEM_SELECTOR =
+        '[data-app-action-sidebar-thread-row], [data-app-action-sidebar-thread-id], [data-sidebar-archive-thread-id]';
       for (const node of candidates) {
         if (!node || node.closest?.(UI_IGNORE_SELECTOR)) continue;
         if (isInsideConversationContent(node)) continue;
         if (hasUnsafeAnchorHref(node)) continue;
-        if (node.closest?.(CODEX_SIDEBAR_IGNORE_SELECTOR)) {
-          sidebarCandidates.push(node);
+        const isSidebarRow = Boolean(node.matches?.(SIDEBAR_ROW_SELECTOR));
+        const isSidebarItem = isSidebarRow || Boolean(node.matches?.('[data-sidebar-archive-thread-id]'));
+        // Prefer enclosing thread row over nested bare archive-id element
+        if (!isSidebarRow && node.matches?.('[data-sidebar-archive-thread-id]') && node.parentElement?.closest?.(SIDEBAR_ROW_SELECTOR)) {
+          continue;
+        }
+        if (isSidebarRow) {
+          primarySidebarCandidates.push(node);
+        } else if (node.closest?.(CODEX_SIDEBAR_IGNORE_SELECTOR) || isSidebarItem) {
+          fallbackSidebarCandidates.push(node);
         } else {
           otherSafeCandidates.push(node);
         }
@@ -1275,18 +1338,30 @@
       const escapedConvId = convId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const exactTestIdRe = new RegExp(`(?:^|[:/\\s_-])${escapedConvId}(?:$|[:/\\s])`);
 
-      for (const node of [...sidebarCandidates, ...otherSafeCandidates]) {
+      for (const node of [...primarySidebarCandidates, ...fallbackSidebarCandidates, ...otherSafeCandidates]) {
         const href = String(node.getAttribute?.('href') || '');
-        const tid = String(node.getAttribute?.('data-thread-id') || '');
-        const cid = String(node.getAttribute?.('data-conversation-id') || '');
+        const tid = normalizeSidebarThreadId(node.getAttribute?.('data-thread-id'));
+        const cid = normalizeSidebarThreadId(node.getAttribute?.('data-conversation-id'));
+        const sidebarTid = node.matches?.(SIDEBAR_ITEM_SELECTOR) ? readSidebarItemThreadId(node) : null;
         const testId = String(node.getAttribute?.('data-testid') || '');
         const ariaLabel = String(node.getAttribute?.('aria-label') || '');
-        if ((testId && UNSAFE_ACTION_RE.test(testId)) || (ariaLabel && UNSAFE_ACTION_RE.test(ariaLabel))) {
+        const title = String(node.getAttribute?.('title') || '');
+        const isThreadRowContainer =
+          Boolean(node.matches?.('[data-app-action-sidebar-thread-row]')) &&
+          String(node.tagName || '').toLowerCase() !== 'button' &&
+          String(node.getAttribute?.('role') || '').toLowerCase() !== 'button' &&
+          !node.matches?.('[data-sidebar-archive-thread-id]');
+        if (
+          (testId && UNSAFE_ACTION_RE.test(testId)) ||
+          (!isThreadRowContainer && ariaLabel && UNSAFE_ACTION_RE.test(ariaLabel)) ||
+          (!isThreadRowContainer && title && UNSAFE_ACTION_RE.test(title))
+        ) {
           continue;
         }
         const isDirectMatch =
           tid === convId ||
           cid === convId ||
+          sidebarTid === convId ||
           (href && matchesSafeInternalCodexHref(href, convId)) ||
           (testId && exactTestIdRe.test(testId));
         if (isDirectMatch && typeof node.click === 'function') {
@@ -1339,6 +1414,8 @@
   let controller = null;
   let observer = null;
   let maintenanceTimer = null;
+  let pendingMutationRafId = null;
+  let pendingMutations = [];
 
   function setEnabled(next, persist = true) {
     enabled = Boolean(next);
@@ -1397,6 +1474,9 @@
       '[data-mcp-app-scroll-host="true"], main[data-app-shell-main-surface], [data-app-shell-page-surface="true"], [data-turn-transcript], [data-transcript-key], main',
     nonMainComposerSelector: NON_MAIN_COMPOSER_SELECTOR,
     fallbackFloatWhenNoFooter: true,
+    maxScrollSteps: 60,
+    scrollStepWaitMs: 100,
+    maxScrollWallMs: 4000,
     extraTriggerCss: `
       [data-composer-footer-responsive] [data-ag-nav-trigger="1"]:not([data-ag-nav-floating="1"]) {
         height: 28px;
@@ -1436,23 +1516,26 @@
       controller.start();
     }
 
-    window.__agentFinderReadPageContext = () => ({
-      conversationId: resolveConversationId(),
-      hasComposer: hasMainComposer(),
-      enabled,
-      docToken,
-      historyRevision: controller?.getHistoryRevision?.() || '',
-      currentHistoryRevision: controller?.getCurrentHistoryRevision?.() || '',
-    });
+    window.__agentFinderReadPageContext = () =>
+      withSyncPassCache(() => ({
+        conversationId: resolveConversationId(),
+        hasComposer: hasMainComposer(),
+        enabled,
+        docToken,
+        historyRevision: controller?.getHistoryRevision?.() || '',
+        currentHistoryRevision: controller?.getCurrentHistoryRevision?.() || '',
+      }));
 
     window.__agentFinderUpdate = (snapshot, token) => {
       if (token !== docToken || !snapshot || typeof snapshot !== 'object') return false;
-      const pageConvId = resolveConversationId();
-      if ((snapshot.conversationId ?? null) !== pageConvId) return false;
-      if (snapshot.projectHistory) {
-        controller?.updateProjectHistory?.(snapshot.projectHistory);
-      }
-      return true;
+      return withSyncPassCache(() => {
+        const pageConvId = resolveConversationId();
+        if ((snapshot.conversationId ?? null) !== pageConvId) return false;
+        if (snapshot.projectHistory) {
+          controller?.updateProjectHistory?.(snapshot.projectHistory);
+        }
+        return true;
+      });
     };
 
     window.__agentFinderSetEnabled = (next) => setEnabled(next, true);
@@ -1471,34 +1554,54 @@
     });
 
     if (typeof MutationObserver === 'function' && document.documentElement) {
-      let lastObservedConvId = resolveConversationId();
       let lastObservedScrollHost = findActiveCodexScrollHost();
+      let lastObservedConvId = resolveConversationId(lastObservedScrollHost);
+      const flushMutations = () => {
+        pendingMutationRafId = null;
+        const batch = pendingMutations;
+        pendingMutations = [];
+        if (batch.length === 0) return;
+        withSyncPassCache(() => {
+          const nextScrollHost = findActiveCodexScrollHost();
+          const nextConvId = resolveConversationId();
+          if (nextConvId !== lastObservedConvId || nextScrollHost !== lastObservedScrollHost) {
+            lastObservedConvId = nextConvId;
+            lastObservedScrollHost = nextScrollHost;
+            controller?.syncLayout?.();
+          }
+          controller?.onDomMutations?.(batch);
+        });
+      };
       observer = new MutationObserver((mutations) => {
         if (!Array.isArray(mutations) || mutations.length === 0) return;
         let hasExternalMutation = false;
         for (const m of mutations) {
-          if (!m?.target?.closest?.(UI_IGNORE_SELECTOR)) {
+          const rawTarget = m?.target;
+          const targetEl = rawTarget?.nodeType === 1 ? rawTarget : rawTarget?.parentElement;
+          if (!targetEl || typeof targetEl.closest !== 'function' || !targetEl.closest(UI_IGNORE_SELECTOR)) {
             hasExternalMutation = true;
             break;
           }
         }
         if (!hasExternalMutation) return;
-        const nextConvId = resolveConversationId();
-        const nextScrollHost = findActiveCodexScrollHost();
-        if (nextConvId !== lastObservedConvId || nextScrollHost !== lastObservedScrollHost) {
-          lastObservedConvId = nextConvId;
-          lastObservedScrollHost = nextScrollHost;
-          controller?.syncLayout?.();
+        if (pendingMutations.length < 200) {
+          for (let i = 0; i < mutations.length && pendingMutations.length < 200; i += 1) {
+            pendingMutations.push(mutations[i]);
+          }
         }
-        controller?.onDomMutations?.(mutations);
+        if (typeof window.requestAnimationFrame === 'function') {
+          if (pendingMutationRafId === null) {
+            pendingMutationRafId = window.requestAnimationFrame(flushMutations);
+          }
+        } else {
+          flushMutations();
+        }
       });
       observer.observe(document.documentElement, {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: [
-          'style',
-          'class',
           'hidden',
           'aria-current',
           'data-thread-id',
@@ -1511,11 +1614,13 @@
 
     maintenanceTimer = setInterval(() => {
       try {
-        controller?.syncTheme?.();
-        controller?.syncLayout?.();
-        if (langMode === 'auto') {
-          controller?.setLang?.(resolveEffectiveLang('auto'));
-        }
+        withSyncPassCache(() => {
+          controller?.syncTheme?.();
+          controller?.syncLayout?.();
+          if (langMode === 'auto') {
+            controller?.setLang?.(resolveEffectiveLang('auto'));
+          }
+        });
       } catch {}
     }, 2500);
 
@@ -1527,6 +1632,13 @@
       observer?.disconnect?.();
     } catch {}
     observer = null;
+    if (pendingMutationRafId !== null) {
+      try {
+        window.cancelAnimationFrame?.(pendingMutationRafId);
+      } catch {}
+      pendingMutationRafId = null;
+    }
+    pendingMutations = [];
     if (maintenanceTimer) {
       clearInterval(maintenanceTimer);
       maintenanceTimer = null;

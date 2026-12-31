@@ -1807,15 +1807,18 @@ test('Codex keep-alive page surface & sidebar active thread switch updates conve
 
   vm.runInNewContext(built.codexOverlay, sandbox);
 
-  // Verify MutationObserver watches attribute transitions for keep-alive surfaces & active sidebar thread
+  // Verify MutationObserver watches ONLY semantic attribute transitions (no style/class storm)
   assert.equal(observerInstances.length, 1);
   assert.equal(observerInstances[0].observed.opts.attributes, true);
+  assert.equal(observerInstances[0].observed.opts.attributeFilter.includes('style'), false, 'must NOT observe style');
+  assert.equal(observerInstances[0].observed.opts.attributeFilter.includes('class'), false, 'must NOT observe class');
   for (const attr of [
-    'style',
-    'class',
     'hidden',
+    'aria-current',
+    'data-thread-id',
     'data-app-shell-active-page',
     'data-app-action-sidebar-thread-active',
+    'data-app-action-sidebar-thread-selected',
   ]) {
     assert.ok(observerInstances[0].observed.opts.attributeFilter.includes(attr), `must observe ${attr}`);
   }
@@ -3037,4 +3040,656 @@ test('Codex 实测回归：#2 外层全窗 page-surface 包裹侧栏 + 内层 di
   const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
   const cards = modalHost.shadowRoot.querySelectorAll('.nav-item').map((c) => c.textContent);
   assert.equal(cards.length, 2, '应穿透 display:contents page-surface 准确采集当前对话 2 条消息');
+});
+
+test('Codex 修复回归：侧栏行跨对话跳转、跳过危险按钮、markdown 链接归一化、长输入框停靠与 rAF 合并监听', async (t) => {
+  const built = buildArtifacts();
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.tagName = String(tag).toUpperCase();
+      this.nodeType = 1;
+      this.attributes = new Map();
+      this.children = [];
+      this.parentElement = null;
+      this.style = { setProperty(k, v) { this[k] = v; }, removeProperty(k) { delete this[k]; }, getPropertyValue(k) { return this[k] || ''; } };
+      this.className = '';
+      this.classList = {
+        _set: new Set(),
+        add: (...xs) => xs.forEach((x) => this.classList._set.add(x)),
+        remove: (...xs) => xs.forEach((x) => this.classList._set.delete(x)),
+        toggle: (x, force) => {
+          const on = force === undefined ? !this.classList._set.has(x) : Boolean(force);
+          if (on) this.classList._set.add(x); else this.classList._set.delete(x);
+          return on;
+        },
+        contains: (x) => this.classList._set.has(x),
+      };
+      this.listeners = new Map();
+      this._textContent = '';
+      this._rect = { left: 0, top: 0, width: 100, height: 30, right: 100, bottom: 30 };
+      this.computedStyle = { display: 'flex', visibility: 'visible', flexDirection: 'row', position: 'relative' };
+      this.shadowRoot = null;
+      this.offsetParent = {};
+    }
+    get textContent() { return this._textContent + this.children.map((c) => c.textContent || '').join(''); }
+    set textContent(v) { this.children = []; this._textContent = String(v ?? ''); }
+    get innerText() { return this._textContent || this.children.map((c) => c.innerText || c.textContent || '').join(' '); }
+    set innerText(v) { this.textContent = String(v ?? ''); }
+    get isConnected() { return true; }
+    get previousElementSibling() {
+      if (!this.parentElement) return null;
+      const idx = this.parentElement.children.indexOf(this);
+      return idx > 0 ? this.parentElement.children[idx - 1] : null;
+    }
+    setAttribute(k, v) {
+      this.attributes.set(String(k), String(v));
+      if (k === 'class') this.className = String(v);
+    }
+    getAttribute(k) { return this.attributes.has(String(k)) ? this.attributes.get(String(k)) : null; }
+    hasAttribute(k) { return this.attributes.has(String(k)); }
+    removeAttribute(k) { this.attributes.delete(String(k)); }
+    appendChild(child) {
+      if (child.parentElement) child.remove();
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    }
+    insertBefore(child, ref) {
+      if (child.parentElement) child.remove();
+      child.parentElement = this;
+      const idx = ref ? this.children.indexOf(ref) : -1;
+      if (idx >= 0) this.children.splice(idx, 0, child); else this.children.push(child);
+      return child;
+    }
+    remove() {
+      if (!this.parentElement) return;
+      const idx = this.parentElement.children.indexOf(this);
+      if (idx >= 0) this.parentElement.children.splice(idx, 1);
+      this.parentElement = null;
+    }
+    contains(target) {
+      let cur = target;
+      while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+      return false;
+    }
+    matches(sel) {
+      const matchSimple = (el, simple) => {
+        if (!el || el.nodeType !== 1) return false;
+        if (simple.startsWith('.')) return el.classList.contains(simple.slice(1)) || String(el.className || '').split(/\s+/).includes(simple.slice(1));
+        const tagMatch = simple.match(/^[a-z0-9-]+/i);
+        let rest = simple;
+        if (tagMatch) {
+          if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+          rest = simple.slice(tagMatch[0].length);
+        }
+        const attrs = rest.matchAll(/\[([^\]=]+)(?:="([^"]*)")?\]/g);
+        let sawAttr = false;
+        for (const m of attrs) {
+          sawAttr = true;
+          const k = m[1];
+          const v = m[2];
+          if (!el.attributes.has(k)) return false;
+          if (v !== undefined && el.attributes.get(k) !== v) return false;
+        }
+        return sawAttr || Boolean(tagMatch);
+      };
+      return String(sel || '').split(',').map((s) => s.trim()).filter(Boolean).some((s) => {
+        const parts = s.split(/\s+/).filter(Boolean);
+        if (!matchSimple(this, parts[parts.length - 1])) return false;
+        let cur = this.parentElement;
+        for (let i = parts.length - 2; i >= 0; i -= 1) {
+          while (cur && !matchSimple(cur, parts[i])) cur = cur.parentElement;
+          if (!cur) return false;
+          cur = cur.parentElement;
+        }
+        return true;
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur) { if (cur.matches?.(sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (node) => {
+        for (const c of node.children) {
+          if (c.matches?.(sel)) out.push(c);
+          walk(c);
+        }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    getBoundingClientRect() { return this._rect; }
+    checkVisibility() { return true; }
+    attachShadow() {
+      const root = new MiniEl('shadow-root');
+      root.host = this;
+      this.shadowRoot = root;
+      return root;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    removeEventListener(type, fn) {
+      const list = this.listeners.get(type);
+      if (!list) return;
+      const idx = list.indexOf(fn);
+      if (idx >= 0) list.splice(idx, 1);
+    }
+    click() {
+      for (const fn of this.listeners.get('click') || []) fn({ type: 'click', target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} });
+    }
+    focus() {}
+    compareDocumentPosition() { return 4; }
+  }
+
+  const html = new MiniEl('html');
+  html._rect = { left: 0, top: 0, width: 1200, height: 800, right: 1200, bottom: 800 };
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  body._rect = { left: 0, top: 0, width: 1200, height: 800, right: 1200, bottom: 800 };
+  html.appendChild(head);
+  html.appendChild(body);
+
+  const aside = new MiniEl('aside');
+  const rowTarget = new MiniEl('div');
+  rowTarget.setAttribute('data-app-action-sidebar-thread-row', 'true');
+  rowTarget.setAttribute('data-app-action-sidebar-thread-id', 'local:thr-jump-999');
+  let rowClicks = 0;
+  let archiveClicks = 0;
+  let nestedArchiveClicks = 0;
+  rowTarget.addEventListener('click', () => { rowClicks += 1; });
+
+  const archiveBtn = new MiniEl('button');
+  archiveBtn.setAttribute('data-sidebar-archive-thread-id', 'thr-jump-999');
+  archiveBtn.setAttribute('aria-label', 'Archive thread');
+  archiveBtn.addEventListener('click', () => { archiveClicks += 1; });
+
+  const nestedBare = new MiniEl('div');
+  nestedBare.setAttribute('data-sidebar-archive-thread-id', 'thr-jump-999');
+  nestedBare.addEventListener('click', () => { nestedArchiveClicks += 1; });
+
+  rowTarget.appendChild(archiveBtn);
+  rowTarget.appendChild(nestedBare);
+  aside.appendChild(rowTarget);
+
+  const titleUnsafeBtn = new MiniEl('button');
+  titleUnsafeBtn.setAttribute('data-app-action-sidebar-thread-id', 'local:thr-unsafe-title');
+  titleUnsafeBtn.setAttribute('title', 'Delete thread');
+  let titleUnsafeClicks = 0;
+  titleUnsafeBtn.addEventListener('click', () => { titleUnsafeClicks += 1; });
+  aside.appendChild(titleUnsafeBtn);
+
+  const safeTitledRow = new MiniEl('div');
+  safeTitledRow.setAttribute('data-app-action-sidebar-thread-row', 'true');
+  safeTitledRow.setAttribute('data-app-action-sidebar-thread-id', 'local:thr-safe-delete-title');
+  safeTitledRow.setAttribute('title', 'Fix delete button bug');
+  let safeTitledRowClicks = 0;
+  safeTitledRow.addEventListener('click', () => { safeTitledRowClicks += 1; });
+  aside.appendChild(safeTitledRow);
+  body.appendChild(aside);
+
+  // Collapsed disclosure row whose rendered textContent has no markdown link URL
+  const main = new MiniEl('main');
+  main.setAttribute('data-app-shell-main-surface', 'true');
+  const scrollHost = new MiniEl('div');
+  scrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  const disclosureBtn = new MiniEl('button');
+  let disclosureClicked = false;
+  disclosureBtn.addEventListener('click', () => {
+    disclosureClicked = true;
+    winEl.setAttribute('data-open', 'true');
+  });
+  const winEl = new MiniEl('div');
+  winEl.setAttribute('data-turn-activity-window', 'true');
+  winEl.setAttribute('data-open', 'false');
+  const rowText = new MiniEl('div');
+  rowText.setAttribute('data-transcript-key', 'k1');
+  rowText.textContent = 'Check Docs page and logo preview here';
+  winEl.appendChild(rowText);
+  scrollHost.appendChild(disclosureBtn);
+  scrollHost.appendChild(winEl);
+
+  // Tall multi-line composer footer (180px <= 220px should STILL dock!)
+  const footer = new MiniEl('div');
+  footer.setAttribute('data-composer-footer-responsive', '');
+  footer._rect = { left: 200, top: 600, width: 700, height: 180, right: 900, bottom: 780 };
+  const trailing = new MiniEl('div');
+  trailing.setAttribute('data-composer-trailing-controls', 'true');
+  trailing._rect = { left: 600, top: 600, width: 300, height: 180, right: 900, bottom: 780 };
+  const submitBtn = new MiniEl('button');
+  submitBtn.setAttribute('type', 'submit');
+  trailing.appendChild(submitBtn);
+  footer.appendChild(trailing);
+  main.appendChild(scrollHost);
+  main.appendChild(footer);
+  body.appendChild(main);
+
+  const storage = new Map();
+  const doc = {
+    readyState: 'complete',
+    documentElement: html,
+    head,
+    body,
+    title: 'Codex Regression',
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  let rafSeq = 1;
+  const rafQueue = new Map();
+  let observerInst = null;
+  class MockMutationObserver {
+    constructor(cb) { this.cb = cb; observerInst = this; }
+    observe() {}
+    disconnect() {}
+    trigger(recs) { this.cb(recs, this); }
+  }
+
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/index.html', search: '', hash: '', href: 'app://-/index.html' },
+    navigator: { language: 'zh-CN' },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    getComputedStyle: (el) => el?.computedStyle || { display: 'flex', visibility: 'visible', flexDirection: 'row' },
+    requestAnimationFrame: (cb) => { const id = rafSeq++; rafQueue.set(id, cb); return id; },
+    cancelAnimationFrame: (id) => { rafQueue.delete(id); },
+    addEventListener() {},
+    removeEventListener() {},
+    document: doc,
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
+    clearInterval: (id) => { timers.delete(id); clearInterval(id); },
+    MutationObserver: MockMutationObserver,
+    console,
+  });
+
+  // 1) Tall multi-line composer (180px <= 220px) stays docked instead of popping out to floating
+  const trigger = body.querySelector('[data-ag-nav-trigger="1"]');
+  assert.ok(trigger, 'trigger should mount');
+  assert.equal(trigger.getAttribute('data-ag-nav-floating'), null, '180px tall composer must stay docked');
+
+  // 2) Cross-conversation jump clicks sidebar thread row (stripping local:) and never clicks archive/title-delete buttons
+  const ctx = win.__agentFinderReadPageContext();
+  win.__agentFinderUpdate({
+    conversationId: null,
+    projectHistory: {
+      status: 'ok',
+      revision: 'rev-jump',
+      projectLabel: 'demo',
+      itemCount: 3,
+      items: [
+        { id: 'j1', conversationId: 'thr-jump-999', convTitle: 'Jump Target', role: 'user', text: 'hello' },
+        { id: 'j2', conversationId: 'thr-unsafe-title', convTitle: 'Unsafe', role: 'user', text: 'world' },
+        { id: 'j3', conversationId: 'thr-safe-delete-title', convTitle: 'Fix delete button bug', role: 'user', text: 'bugfix' },
+      ],
+      current: { status: 'empty', revision: '', itemCount: 0, compactedCount: 0, items: [] },
+    },
+  }, ctx.docToken);
+
+  trigger.click();
+  const modalHost = body.querySelector('[data-ag-nav-modal="1"]');
+  const histTab = modalHost.shadowRoot.querySelectorAll('.nav-tab-btn').find((b) => b.textContent.includes('同项目历史'));
+  histTab.click();
+  const openBtn = modalHost.shadowRoot.querySelectorAll('.nav-item')[0].querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('打开'));
+  openBtn.click();
+  assert.equal(rowClicks, 1, 'should click enclosing sidebar thread row');
+  assert.equal(archiveClicks, 0, 'must NOT click archive button');
+  assert.equal(nestedArchiveClicks, 0, 'must NOT click nested bare archive-id element');
+
+  const unsafeOpenBtn = modalHost.shadowRoot.querySelectorAll('.nav-item')[1].querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('打开'));
+  unsafeOpenBtn.click();
+  assert.equal(titleUnsafeClicks, 0, 'must NOT click button whose title matches unsafe action');
+
+  const safeTitledOpenBtn = modalHost.shadowRoot.querySelectorAll('.nav-item')[2].querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('打开'));
+  safeTitledOpenBtn.click();
+  assert.equal(safeTitledRowClicks, 1, 'should click sidebar thread row even when conversation title contains "delete"');
+
+  // 3) rAF coalescing + Text node safety (nodeType: 3, no .closest)
+  assert.ok(observerInst);
+  observerInst.trigger([{ type: 'childList', target: { nodeType: 3, parentElement: main } }]);
+  observerInst.trigger([{ type: 'childList', target: main }]);
+  assert.equal(rafQueue.size, 1, 'burst mutations must coalesce into a single requestAnimationFrame');
+  for (const [, cb] of Array.from(rafQueue.entries())) { rafQueue.clear(); cb(); }
+
+  // 4) Collapsed markdown link & image normalization matches DOM textContent
+  win.__agentFinderUpdate({
+    conversationId: null,
+    projectHistory: {
+      status: 'ok',
+      revision: 'rev-jump',
+      unchanged: true,
+      current: {
+        status: 'ok',
+        revision: 'cur-md',
+        itemCount: 1,
+        compactedCount: 0,
+        items: [{
+          id: 'md1',
+          idx: 0,
+          role: 'assistant',
+          text: 'Check [Docs](https://example.com/a_(b)) page and ![logo](https://example.com/l.png) preview here',
+          beforeCompact: true,
+        }],
+      },
+    },
+  }, ctx.docToken);
+  const modalHost2 = body.querySelector('[data-ag-nav-modal="1"]');
+  trigger.click();
+  const curTab = modalHost2.shadowRoot.querySelectorAll('.nav-tab-btn').find((b) => b.textContent.includes('当前对话'));
+  curTab.click();
+  const itemsNow = modalHost2.shadowRoot.querySelectorAll('.nav-item');
+  const btnsNow = itemsNow[0]?.querySelectorAll('.nav-act-btn').map((b) => b.textContent);
+  const locateBtn = itemsNow[0]?.querySelectorAll('.nav-act-btn').find((b) => b.textContent.includes('定位'));
+  assert.ok(locateBtn, `expected 定位 button, got items=${itemsNow.length} btns=${JSON.stringify(btnsNow)} tab=${modalHost2.shadowRoot.querySelector('.nav-tab-btn.is-active')?.textContent}`);
+  locateBtn.click();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(disclosureClicked, true, 'markdown link/image stripping must allow revealing collapsed disclosure');
+});
+
+test('Codex history collector: system-injected user filter, thread_source sibling filter, dom-* skips JSONL, multi-segment truncated JSON', sqliteOpt, (t) => {
+  const dir = makeTempDir(t);
+  const statePath = path.join(dir, 'state_5.sqlite');
+  const historyPath = path.join(dir, 'thread_history_1.sqlite');
+  const sessionsDir = path.join(dir, 'sessions', '2026', '12', '26');
+  fs.mkdirSync(sessionsDir, { recursive: true });
+  // Place a JSONL file that would only appear if collectFromJsonlFallback() ran
+  fs.writeFileSync(
+    path.join(sessionsDir, 'rollout-dom-fallback.jsonl'),
+    JSON.stringify({
+      type: 'session_meta',
+      timestamp: '2026-12-26T00:00:00.000Z',
+      payload: { id: 'jsonl-only-sentinel', cwd: '/repo/demo' },
+    }) + '\n' +
+    JSON.stringify({
+      type: 'event_msg',
+      timestamp: '2026-12-26T00:01:00.000Z',
+      payload: { type: 'user_message', message: 'JSONL_SENTINEL_SHOULD_NOT_LOAD' },
+    }) + '\n'
+  );
+
+  const sdb = new DatabaseSync(statePath);
+  sdb.exec(`
+    CREATE TABLE threads (
+      id TEXT PRIMARY KEY,
+      rollout_path TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      updated_at_ms INTEGER,
+      cwd TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      first_user_message TEXT NOT NULL DEFAULT '',
+      name TEXT,
+      archived INTEGER NOT NULL DEFAULT 0,
+      git_branch TEXT,
+      git_origin_url TEXT,
+      thread_source TEXT
+    );
+  `);
+  const insertThread = sdb.prepare(
+    `INSERT INTO threads (id, updated_at_ms, cwd, title, git_origin_url, thread_source) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  insertThread.run('thr-main', 5000, '/repo/demo', 'Main Thread', 'https://github.com/o/demo.git', 'user');
+  insertThread.run('thr-subagent', 6000, '/repo/demo', 'Subagent Thread', 'https://github.com/o/demo.git', 'subagent');
+  insertThread.run('thr-guard', 6100, '/repo/demo', 'Guard Thread', 'https://github.com/o/demo.git', 'guardian_review');
+  insertThread.run('thr-auto', 6200, '/repo/demo', 'Auto Thread', 'https://github.com/o/demo.git', 'automation');
+  insertThread.run('thr-sibling', 4000, '/repo/demo', 'Normal Sibling', 'https://github.com/o/demo.git', 'user');
+  sdb.close();
+
+  const hdb = new DatabaseSync(historyPath);
+  hdb.exec(`
+    CREATE TABLE thread_items (
+      thread_id TEXT NOT NULL,
+      turn_id TEXT NOT NULL DEFAULT '',
+      item_id TEXT NOT NULL,
+      item_type TEXT NOT NULL,
+      rollout_ordinal INTEGER NOT NULL,
+      created_at_ms INTEGER,
+      item_json TEXT NOT NULL
+    );
+  `);
+  const insertItem = hdb.prepare(
+    `INSERT INTO thread_items (thread_id, item_id, item_type, rollout_ordinal, created_at_ms, item_json) VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  // System-injected user text in SQLite should be filtered out
+  insertItem.run('thr-main', 'sys-1', 'userMessage', 1, 5001, JSON.stringify({
+    type: 'userMessage',
+    content: [{ type: 'text', text: '# AGENTS.md instructions for /repo/demo\nsecret' }],
+  }));
+  insertItem.run('thr-main', 'usr-1', 'userMessage', 2, 5002, JSON.stringify({
+    type: 'userMessage',
+    content: [{ type: 'text', text: 'Real user prompt' }],
+  }));
+  // Truncated multi-segment JSON exceeding maxItemJsonChars=140
+  const multiJson = '{"type":"agentMessage","content":[{"type":"text","text":"SEGMENT_ONE"},{"type":"text","text":"SEGMENT_TWO ' + 'x'.repeat(200) + '"}]}';
+  insertItem.run('thr-sibling', 'ai-multi', 'agentMessage', 1, 4001, multiJson);
+  insertItem.run('thr-subagent', 'sa-1', 'userMessage', 1, 6001, JSON.stringify({
+    type: 'userMessage',
+    content: [{ type: 'text', text: 'Subagent own message' }],
+  }));
+  hdb.close();
+
+  const collect = createCodexHistoryCollector({
+    codexDir: dir,
+    stateDbPath: statePath,
+    historyDbPath: historyPath,
+    sessionsDir,
+    DatabaseSyncCtor: DatabaseSync,
+    maxItemJsonChars: 140,
+  });
+
+  const mainRes = collect({ conversationId: 'thr-main' });
+  assert.equal(mainRes.current.itemCount, 1, 'system-injected userMessage in SQLite must be filtered out');
+  assert.equal(mainRes.current.items[0].text, 'Real user prompt');
+  assert.deepEqual(
+    [...new Set(mainRes.items.map((it) => it.conversationId))],
+    ['thr-sibling'],
+    'noisy thread_source siblings (subagent/guardian_review/automation) must be filtered out'
+  );
+  assert.ok(mainRes.items[0].text.includes('SEGMENT_ONE'), 'truncated multi-segment JSON keeps first text segment');
+  assert.ok(mainRes.items[0].text.includes('SEGMENT_TWO'), 'truncated multi-segment JSON joins second text segment');
+
+  // Opening a noisy thread itself MUST NOT hide its own current messages
+  const subRes = collect({ conversationId: 'thr-subagent' });
+  assert.equal(subRes.current.itemCount, 1);
+  assert.equal(subRes.current.items[0].text, 'Subagent own message');
+
+  // Transient dom-* ID must NOT fall back to expensive JSONL scan when state_5.sqlite is healthy
+  const domRes = collect({ conversationId: 'dom-abc123_42' });
+  assert.equal(domRes.status, 'ok');
+  assert.equal(domRes.projectKey, 'codex:all');
+  assert.equal(domRes.items.some((it) => it.text.includes('JSONL_SENTINEL_SHOULD_NOT_LOAD')), false);
+});
+
+test('Codex overlay reports hasComposer: false on Plugins page with hidden chat composer and visible generic search input', (t) => {
+  const built = buildArtifacts({ write: false });
+  const timers = new Set();
+
+  class MiniEl {
+    constructor(tag = 'div') {
+      this.tagName = String(tag).toUpperCase();
+      this.nodeType = 1;
+      this.isConnected = true;
+      this.attrs = new Map();
+      this.children = [];
+      this.parentElement = null;
+      this.style = {};
+      this.hidden = false;
+      this.computedStyle = { display: 'block', visibility: 'visible' };
+      this._rect = { left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600 };
+    }
+    setAttribute(k, v) {
+      this.attrs.set(k, String(v));
+      if (k === 'hidden') this.hidden = true;
+    }
+    removeAttribute(k) {
+      this.attrs.delete(k);
+      if (k === 'hidden') this.hidden = false;
+    }
+    getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+    hasAttribute(k) { return this.attrs.has(k); }
+    appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+    removeChild(child) { this.children = this.children.filter((c) => c !== child); child.parentElement = null; }
+    getBoundingClientRect() { return this._rect; }
+    contains(node) {
+      let cur = node;
+      while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+      return false;
+    }
+    matches(sel) {
+      return sel.split(',').map((s) => s.trim()).filter(Boolean).some((part) => {
+        const tagM = part.match(/^([a-z0-9]+)/i);
+        if (tagM && this.tagName !== tagM[1].toUpperCase()) return false;
+        const attrRe = /\[([a-z0-9-]+)(?:(\*?=)"([^"]*)")?\]/gi;
+        let m;
+        while ((m = attrRe.exec(part))) {
+          if (!this.hasAttribute(m[1])) return false;
+          if (m[2] === '=' && this.getAttribute(m[1]) !== m[3]) return false;
+          if (m[2] === '*=' && !String(this.getAttribute(m[1]) || '').includes(m[3])) return false;
+        }
+        return true;
+      });
+    }
+    closest(sel) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) { if (cur.matches(sel)) return cur; cur = cur.parentElement; }
+      return null;
+    }
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => {
+        for (const c of n.children) { if (c.matches(sel)) out.push(c); walk(c); }
+      };
+      walk(this);
+      return out;
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+
+  const html = new MiniEl('html');
+  const head = new MiniEl('head');
+  const body = new MiniEl('body');
+  html.appendChild(head);
+  html.appendChild(body);
+
+  const main = new MiniEl('main');
+  main.setAttribute('data-app-shell-main-surface', 'true');
+  body.appendChild(main);
+
+  // Visible Plugins page with generic textarea & contenteditable search inputs
+  const pluginsSurface = new MiniEl('div');
+  pluginsSurface.setAttribute('data-app-shell-page-surface', 'true');
+  pluginsSurface.setAttribute('data-app-shell-page-id', 'plugins');
+  const searchTextarea = new MiniEl('textarea');
+  const searchEditable = new MiniEl('div');
+  searchEditable.setAttribute('contenteditable', 'true');
+  pluginsSurface.appendChild(searchTextarea);
+  pluginsSurface.appendChild(searchEditable);
+  main.appendChild(pluginsSurface);
+
+  // Hidden chat surface underneath with real composer footer
+  const hiddenChatSurface = new MiniEl('div');
+  hiddenChatSurface.setAttribute('data-app-shell-page-surface', 'true');
+  hiddenChatSurface.style.display = 'none';
+  hiddenChatSurface.computedStyle = { display: 'none', visibility: 'visible' };
+  const hiddenFooter = new MiniEl('div');
+  hiddenFooter.setAttribute('data-composer-footer-responsive', '1');
+  hiddenFooter._rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 };
+  const hiddenScrollHost = new MiniEl('div');
+  hiddenScrollHost.setAttribute('data-mcp-app-scroll-host', 'true');
+  hiddenChatSurface.appendChild(hiddenScrollHost);
+  hiddenChatSurface.appendChild(hiddenFooter);
+  main.appendChild(hiddenChatSurface);
+
+  const storage = new Map();
+  const doc = {
+    readyState: 'complete',
+    documentElement: html,
+    head,
+    body,
+    title: '插件',
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (s) => html.querySelector(s),
+    querySelectorAll: (s) => html.querySelectorAll(s),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const win = {
+    location: { protocol: 'app:', hostname: '-', pathname: '/index.html', search: '', hash: '', href: 'app://-/index.html' },
+    navigator: { language: 'zh-CN' },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    getComputedStyle: (el) => el?.computedStyle || { display: 'block', visibility: 'visible' },
+    addEventListener() {},
+    removeEventListener() {},
+    document: doc,
+  };
+  win.window = win;
+  win.self = win;
+  win.top = win;
+
+  t.after(() => {
+    win.__agentFinderCleanup?.();
+    for (const id of timers) clearInterval(id);
+  });
+
+  vm.runInNewContext(built.codexOverlay, {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    localStorage: win.localStorage,
+    location: win.location,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => { const id = setInterval(fn, ms); timers.add(id); return id; },
+    clearInterval: (id) => { timers.delete(id); clearInterval(id); },
+    console,
+  });
+
+  const pluginsCtx = win.__agentFinderReadPageContext();
+  assert.equal(pluginsCtx.conversationId, null);
+  assert.equal(pluginsCtx.hasComposer, false);
+
+  // Reveal chat surface -> hasComposer flips back to true
+  hiddenChatSurface.style.display = 'block';
+  hiddenChatSurface.computedStyle = { display: 'block', visibility: 'visible' };
+  hiddenFooter._rect = { left: 200, top: 600, width: 700, height: 64, right: 900, bottom: 664 };
+  assert.equal(win.__agentFinderReadPageContext().hasComposer, true);
 });

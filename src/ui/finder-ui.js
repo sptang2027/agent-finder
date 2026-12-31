@@ -79,8 +79,9 @@ export function createDesktopNavigatorController({
   const CARD_HL_DURATION_MS = 3000;
   const HL_FADE_MS = 450;
   const MAX_HIGHLIGHT_RANGES = 120;
-  const MAX_SCROLL_STEPS = 16;
-  const SCROLL_STEP_WAIT_MS = 50;
+  const MAX_SCROLL_STEPS = Number(hostAdapter?.maxScrollSteps) > 0 ? Number(hostAdapter.maxScrollSteps) : 16;
+  const SCROLL_STEP_WAIT_MS = Number(hostAdapter?.scrollStepWaitMs) > 0 ? Number(hostAdapter.scrollStepWaitMs) : 50;
+  const MAX_SCROLL_WALL_MS = Number(hostAdapter?.maxScrollWallMs) > 0 ? Number(hostAdapter.maxScrollWallMs) : 4000;
   const LOAD_OLDER_BTN_SELECTOR = '[data-testid="load-older-messages-button"]';
   const EFFECTIVE_LOAD_OLDER_SELECTOR = hostAdapter?.loadOlderBtnSelector || LOAD_OLDER_BTN_SELECTOR;
   const MAX_LOAD_OLDER_CLICKS = 25;
@@ -1983,7 +1984,12 @@ export function createDesktopNavigatorController({
           }
         }
       } else if (!foundEl && scroller && Number(scroller.scrollTop) > 0) {
+        const scrollDeadline = Date.now() + MAX_SCROLL_WALL_MS;
+        let lastTop = Number(scroller.scrollTop) || 0;
+        let lastScrollHeight = Number(scroller.scrollHeight) || 0;
+        let stalledSteps = 0;
         for (let step = 0; step < MAX_SCROLL_STEPS; step += 1) {
+          if (Date.now() >= scrollDeadline) break;
           if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
             cancelled = true;
             return false;
@@ -1992,6 +1998,7 @@ export function createDesktopNavigatorController({
           if (curTop <= 0) break;
           const stepSize = Math.max((Number(scroller.clientHeight) || 600) * 0.85, 600);
           const nextTop = Math.max(0, curTop - stepSize);
+          lastScrollHeight = Number(scroller.scrollHeight) || 0;
           scroller.scrollTop = nextTop;
           await waitScrollStep(SCROLL_STEP_WAIT_MS);
           if (!mounted || myToken !== scrollToken || resolveConversationId() !== convAtStart) {
@@ -2003,7 +2010,17 @@ export function createDesktopNavigatorController({
             foundEl = found.el;
             break;
           }
-          if (nextTop === 0) break;
+          const afterTop = Number(scroller.scrollTop) || 0;
+          const afterScrollHeight = Number(scroller.scrollHeight) || 0;
+          if (afterTop === 0 && nextTop === 0) break;
+          if (afterTop >= lastTop && afterScrollHeight <= lastScrollHeight) {
+            stalledSteps += 1;
+            if (stalledSteps >= 2) break;
+          } else {
+            stalledSteps = 0;
+            lastTop = afterTop;
+            lastScrollHeight = afterScrollHeight;
+          }
         }
       }
 
@@ -7235,12 +7252,17 @@ export function createDesktopNavigatorController({
 
   function updateProjectHistory(payload) {
     if (!payload || typeof payload !== 'object') return false;
-    clearHistoryIfConversationChanged();
+    const convChanged = clearHistoryIfConversationChanged();
 
     // 同步当前会话的 SQLite 完整历史（含压缩前未渲染消息）
     if (payload.current && typeof payload.current === 'object') {
       const cur = payload.current;
+      let shouldRefreshCurrent = true;
       if (cur.unchanged === true) {
+        const prevRev = currentHistoryState.revision;
+        const prevCount = currentHistoryState.itemCount;
+        const prevCompacted = currentHistoryState.compactedCount;
+        const prevStatus = currentHistoryState.status;
         if (typeof cur.revision === 'string') currentHistoryState.revision = cur.revision;
         if (cur.itemCount !== undefined && cur.itemCount !== null && Number.isFinite(Number(cur.itemCount))) {
           currentHistoryState.itemCount = Number(cur.itemCount);
@@ -7249,6 +7271,16 @@ export function createDesktopNavigatorController({
           currentHistoryState.compactedCount = Number(cur.compactedCount);
         }
         if (typeof cur.status === 'string') currentHistoryState.status = cur.status;
+        const metaChanged =
+          convChanged ||
+          currentHistoryState.revision !== prevRev ||
+          currentHistoryState.itemCount !== prevCount ||
+          currentHistoryState.compactedCount !== prevCompacted ||
+          currentHistoryState.status !== prevStatus;
+        const railNeedsFill =
+          railTickElements.length === 0 &&
+          (userNodes.length > 0 || currentHistoryState.itemCount > 0 || currentHistoryState.items.length > 0);
+        shouldRefreshCurrent = metaChanged || railNeedsFill;
       } else {
         const rawCurItems = Array.isArray(cur.items) ? cur.items : [];
         const normalizedCur = [];
@@ -7272,7 +7304,7 @@ export function createDesktopNavigatorController({
           status: typeof cur.status === 'string' ? cur.status : normalizedCur.length > 0 ? 'ok' : 'empty',
         };
       }
-      if (mounted) {
+      if (mounted && shouldRefreshCurrent) {
         collectCurrentMessages();
         renderRail();
         if (modalOpen && activeTab === 'current') {
